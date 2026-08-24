@@ -47,9 +47,10 @@
 
 | 분류 | 기술 |
 |------|------|
-| Frontend | Ex) React, TypeScript |
-| Backend | Ex) Spring Boot |
-| DevOps | Ex) GitHub Actions, Docker, Nginx, AWS |
+| Frontend | React, TypeScript |
+| Backend | Spring Boot |
+| DevOps | GitHub Actions, Docker, Nginx, AWS |
+| AI | Python, Pytorch, Claude |
 
 <br>
 
@@ -57,10 +58,10 @@
 
 | 기간 | 주요 작업 |
 |------|-----------|
-| MM/DD ~ MM/DD | 기획 |
-| MM/DD ~ MM/DD | 디자인 |
-| MM/DD ~ MM/DD | 개발 |
-| MM/DD ~ MM/DD | 테스팅 및 배포 |
+| 08/24 ~ 09/11 | 기획 |
+| 08/24 ~ 09/11 | 디자인 |
+| 09/14 ~ 11/17 | 개발 |
+| 10/15 ~ 11/07 | 테스팅 및 배포 |
 
 <br>
 
@@ -70,7 +71,7 @@
 <br>
 
 ## API 명세서
-- [Google Sheet](#)
+- [Google Sheet](https://docs.google.com/spreadsheets/d/1GCKBe8YhoNOzQ3taUI94wlg1xR-9Ky_g_RRe93bUe6M/edit?usp=sharing)
 
 <br>
 
