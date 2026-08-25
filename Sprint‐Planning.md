@@ -17,4 +17,5 @@
 | Sprint 1 | High | 냉장고 재고 가져오기 API 및 UI 구현 | 5 | dave, hennie | 백엔드 API 연동(dave) 및 프론트엔드 UI 화면 개발(hennie) |
 | Sprint 1 | High | 유통기한 임박 순 정렬 및 알림 로직 개발 | 3 | jade | 날짜 계산 및 알림 정렬 처리 백엔드 로직 작성 |
 | Sprint 1 | Medium | 유통기한 임박 재고 기반 요리 추천 알고리즘 연동 | 8 | jade, hennie | 외부 레시피 추천 알고리즘 연동(jade) 및 결과 UI 바인딩(hennie) |
+| Sprint 1 | High | 유통기한 임박 재고 기반 요리 추천 알고리즘 구축 | 8 | steve | 외부 레시피 추천 알고리즘 |
 | Sprint 1 | High | 클라우드 인프라 구성 및 배포 파이프라인 구축 | 5 | pappus | 서비스 실행을 위한 클라우드 환경 및 CI/CD 세팅 |
