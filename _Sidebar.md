@@ -13,7 +13,6 @@
 - [[로드맵|Roadmap]]
 - [[프로덕트 백로그|Product‐Backlog]]
 - [[릴리즈 플래닝|Release‐Planning]]
-- [[스프린트 플래닝|Sprint‐Planning]]
 - [[스프린트 백로그|Sprint‐Backlog]]
-
+- [[스프린트 플래닝|Sprint‐Planning]]
 </details>
