@@ -30,13 +30,13 @@ MVP 핵심 기능을 구현하고 Frontend, Backend, AI 간 첫 번째 통합 �
 
 ### 플래닝 포커 카드
 
-| 우선순위 | 업무명 | 포인트 | 담당 |
+| 우선순위 | 업무명 | 포인트 | 담당자 |
 | --- | --- | ---: | --- |
-| High | Backend 핵심 API 개발 | 5 | Backend |
-| High | Frontend 핵심 화면 개발 | 5 | Frontend |
-| High | AI 핵심 기능 개발 | 8 | AI |
-| High | 개발 환경 및 CI/CD 구성 | 5 | Cloud |
-| High | 핵심 기능 통합 | 5 | 공동 |
+| High | Backend 핵심 API 개발 | 5 | jade, dave |
+| High | Frontend 핵심 화면 개발 | 5 | hennie |
+| High | AI 핵심 기능 개발 | 8 | steve |
+| High | 개발 환경 및 CI/CD 구성 | 5 | pappus |
+| High | 핵심 기능 통합 | 5 | jade, dave, hennie, steve, pappus |
 
 > 예상 포인트: 약 28점  
 > 실제 수용 포인트는 Sprint 1 플래닝에서 확정합니다.
@@ -69,15 +69,16 @@ Sprint 1에서 구현한 기능을 보완하고 MVP의 나머지 기능과 예�
 
 ### 플래닝 포커 카드
 
-| 우선순위 | 업무명 | 포인트 | 담당 |
+| 우선순위 | 업무명 | 포인트 | 담당자 |
 | --- | --- | ---: | --- |
-| High | Sprint 1 이월 업무 처리 | 3 | 해당 담당자 |
-| High | Backend 추가 기능 개발 | 3 | Backend |
-| High | Frontend 추가 기능 개발 | 3 | Frontend |
-| High | AI 기능 보완 | 3 | AI |
-| High | 통합 테스트 및 버그 수정 | 3 | 공동 |
+| High | Sprint 1 Backend 이월 업무 처리 | 3 | jade, dave |
+| High | Backend 추가 기능 개발 | 3 | jade, dave |
+| High | Frontend 추가 기능 개발 | 3 | hennie |
+| High | AI 기능 보완 | 3 | steve |
+| High | 스테이징 환경 및 배포 안정화 | 3 | pappus |
+| High | 통합 테스트 및 버그 수정 | 3 | jade, dave, hennie, steve, pappus |
 
-> 예상 포인트: 약 15점  
+> 예상 포인트: 약 18점  
 > 연휴를 고려해 필수 기능과 Sprint 1 이월 업무를 우선합니다.
 
 ---
@@ -109,14 +110,15 @@ MVP 전체 기능을 안정화하고 테스트 및 성능 검증을 거쳐 운�
 
 ### 플래닝 포커 카드
 
-| 우선순위 | 업무명 | 포인트 | 담당 |
+| 우선순위 | 업무명 | 포인트 | 담당자 |
 | --- | --- | ---: | --- |
-| High | MVP 전체 기능 통합 | 5 | 공동 |
-| High | 회귀 테스트 및 버그 수정 | 5 | 공동 |
-| High | 부하 테스트 및 성능 개선 | 5 | Backend·AI·Cloud |
-| High | 운영 환경 및 모니터링 구성 | 3 | Cloud |
-| High | 운영 환경 1차 배포 | 3 | Cloud·공동 |
-| Medium | 시연 및 테스트 자료 정리 | 2 | 공동 |
+| High | Backend 기능 통합 및 안정화 | 5 | jade, dave |
+| High | Frontend 기능 통합 및 안정화 | 5 | hennie |
+| High | AI 기능 안정화 및 품질 점검 | 5 | steve |
+| High | 부하 테스트 및 Backend 성능 개선 | 5 | jade, dave, pappus |
+| High | 운영 환경 및 모니터링 구성 | 3 | pappus |
+| High | 운영 환경 1차 배포 | 3 | pappus |
+| Medium | 시연 및 테스트 자료 정리 | 2 | jade, dave, hennie, steve, pappus |
 
-> 예상 포인트: 약 23점  
+> 예상 포인트: 약 28점  
 > Sprint 3에서는 신규 기능보다 테스트, 버그 수정, 성능 개선 및 배포를 우선합니다.
