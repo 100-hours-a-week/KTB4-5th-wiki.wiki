@@ -77,7 +77,7 @@
 <br>
 
 ## 하위 위키 보기
-- [Frontend Wiki 바로가기](https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/Frontend-Wiki)
-- [Backend Wiki 바로가기](https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/Backend-Wiki)
+- [Frontend Wiki 바로가기](https://github.com/100-hours-a-week/KTB4-5th-FE/tree/main)
+- [Backend Wiki 바로가기](https://github.com/100-hours-a-week/KTB4-5th-BE/tree/main)
 - [AI Wiki 바로가기](https://github.com/100-hours-a-week/KTB4-5th-AI/tree/main)
-- [Cloud Wiki 바로가기](https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/Cloud-Wiki)
+- [Cloud Wiki 바로가기](https://github.com/100-hours-a-week/KTB4-5th-Cloud/tree/main)
