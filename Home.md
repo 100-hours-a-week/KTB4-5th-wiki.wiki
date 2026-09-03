@@ -39,7 +39,7 @@
 | jade.jeong | 백엔드 | - |
 | dave.lim | 백엔드 | - |
 | hennie.yoon| 프론트엔드 | - |
-| steve.park| AI | - |
+| steve.park| AI | 영수증/실물 사진 촬영을 통한 리스트 자동화, 보유 재고를 이용한 자동 레시피 추천 |
 | pappus.yoon| Cloud | - |
 
 <br>
@@ -79,5 +79,5 @@
 ## 하위 위키 보기
 - [Frontend Wiki 바로가기](https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/Frontend-Wiki)
 - [Backend Wiki 바로가기](https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/Backend-Wiki)
-- [AI Wiki 바로가기](https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/AI-Wiki)
+- [AI Wiki 바로가기](https://github.com/100-hours-a-week/KTB4-5th-AI/tree/main)
 - [Cloud Wiki 바로가기](https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/Cloud-Wiki)
