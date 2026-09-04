@@ -1,4 +1,5 @@
 
+
 ## 1단계: EC2 + Docker Compose 기반 초기 배포 설계
 ### 1. 초기 서비스 규모 정의
 1. MAU: 200
@@ -86,26 +87,134 @@
       - dev는 안정성 떨어져도 상관없으니 이를 사용해서 비용절감을 할 수 있음
 
 9. 아키텍처 설계도
-![alt text](image-12.png)
+<img width="2132" height="924" alt="image" src="https://github.com/user-attachments/assets/b22381c5-ae5f-4d82-b27c-ae63a9c90126" />
 
 ### 2. Docker 컨테이너 구성 설계
 
+- dev, prod 공통된 설계
+    - 외부자가 터미널에 접근하여 남용할 수 있으니 non-root로 실행
+    - nginx,FE,BE는 한 EC2안에 있음. 
+      - 따로 EC2를 분리하지 않는 이유: nginx,FE가 리소스를 상당히 적게 사용하기에 이보다 작은 단위로 나누어서 지원하는 EC2가 없음.
+    - ALB를 사용하기에는 기본요금이 비싸서 이렇게 작은 인프라를 운영할 때에는 과해서 nginx로 대체함.
+    - 위와 마찬가지로 작은 서비스 규모에서 RDS를 사용하기에는 너무 비싸서 DB를 구현할 것임.
+    - Batch 작업이 필요한 알람기능이 있긴한데 MAU가 그렇게 크지않아서 따로 BE와 분리하지는 않을 생각임.
+    - 로깅
+      - 일단 기본적인 로깅은 배포 확인용으로 해야해서 stdout,stderr를 로깅하는 것으로 정함.
+      - loki,promtail은 개발 서버인 dev에서 정밀한 로그가 필요하지 않아보이고, prod에서도 v1인데 로깅하기 위해서 ec2 한 대를 돌리것은 과한 비용인 것 같아서 하지 않을 것임.
+
 1. dev 환경
     - nginx,FE,BE,DB가 한 EC2에 있는 형태
-    - 외부자가 터미널에 접근하여 남용할 수 있으니 non-root로 실행
     - dev에서는 다양한 개발을 위한 테스트를 진행 할 수 있도록 리소스 제한 X
     - BE는 DB에 종속적이기에 healthcheck, depends on을 해서 DB가 준비되면 올라갈 수 있도록 설정
-    - DB는 Volume 마운트를 해서 dev에 데이터를 유지하는 방향으로 일단 생각 중, 하지만 데이터를 유지할 필요없고 
+    - DB는 Volume 마운트하지 않도록해서 dev에 데이터를 유지 X
 
 2. prod 환경
-
-- 로깅
-    - 일단 기본적인 로깅은 배포 확인용으로 해야해서 stdout,stderr를 로깅하는 것으로 정함.
-    - loki,promtail은 개발 서버인 dev에서 정밀한 로그가 필요하지 않아보이고 ec2 한 대를 돌리는데 과한 비용인 것 같아서 하지 않을 것임.
-
+    - nginx,FE,BE가 한 EC2에 있는 형태, DB는 별도의 private VPC안에 있는 EC2에 저장.
+    - prod에서는 안정성을 위해서 각 container별로 사용할 수 있는 최대 리소스를 제한.
 
 ### 3. Docker Compose 기반 배포 구조 설계
+
+- 아키텍처 설계도: ![alt text](image-12.png)
+1. ec2 구성
+    - dev: t4g.small
+    - prod: t4g.small + t4g.micro
+    - t4g모델을 사용하는 이유는 ARM이 성능 대비 비용이 저렴하고 저전력임. 대신에 x86보다는 다양한 라이브러리에 대한 호완성이 떨어지는데 MVP내에서는 사용하는 라이브러리에 대해서 ARM에 호환 안되는 것이 없어서 ARM을 선택하게 됨.
+
+2. Docker Network
+    - dev: dev에서는 DB에 중요한 정보가 없어서 네트워크 분리에 장점이 없어보임. 그래서 구현하지 않으려 함.
+    - prod: dev와 달리 EC2자체를 분리해서 VPC private안에 넣을 계획이기에 관련없음.
+    - Network를 설정하는 이유는 가장 쉽게 뚫리는 FE에서 DB로 가는 것을 막기 위해서라고 생각하는데 dev에서는 아직 그럴 필요가 없어보이고, prod는 그냥 분리되어 있어서 안해도 됨. 하지만 dev에 중요한 정보들을 DB에 저장할 수 있긴해서 구현하는 것이 이상적이나 v1의 목표인 빠른 인프라 구축을 달성하기 위해 안정성을 조금은 희생하려고 함.
+
+3. Container간 통신 
+    - dev,prod
+      - 사용자/nginx: HTTP 80/443
+      - nginx/FE: HTTP 3000
+      - nginx/BE: HTTP 8080
+    - dev 
+      - BE/DB: HTTP 3306
+    - nginx로 진입할 때는 HTTPS를 지원 HTTP는 HTTPS로 리다이렉트 되도록 설정함. 평문이 지나가면 스니핑을 당할 수 있기에 가능한 HTTPS를 사용할 수 있도록 설정.
+    - nginx내부에는 외부연결이 nginx뿐이라서 HTTP통신로 인한 문제 발생이 거의 없어서 HTTP 통신으로 진행
+
+4. 외부 진입 경로
+    - dev,prod
+      - HTTP,HTTPS 두 환경 모두 nginx를 통한 외부 접속이 가능하도록 설정. 둘 다 EC2안에 컨테이너로 분리되어 있을 뿐임. 
+      - SSH는 두 환경 모두 외부에서 nginx가 있는 EC2에 접근이 가능함. 외부에서 접근이 가능한 것은 nginx만 있는 EC2뿐인 것이 좋지만 v1의 특성상 안정성을 조금 포기하고 빠른 구축을 위해서 하나의 EC2안에 nginx,FE,BE를 넣다보니 어쩔 수 없는 구조. 대신 SSH 키 관리를 ignore설정을 하는 것으로 안정성의 위험을 상충할 계획임.
+
+5. Port
+  - dev의 EC2
+    - inbound: 80,443
+    - inbound: 22 
+    - outbound: 80,443
+  - prod의 EC2 (nginx,FE,BE) 
+    - inbound: 80,443
+    - inbound: 22 
+    - outbound: 80,443
+    - outbound: 3306 (to prod의 EC2 DB)
+  - prod의 EC2 (DB)
+    - inbound: 22, 3306 (from prod의 EC2 (nginx,FE,BE))
+    - outbound: X
+
+6. Volume
+    - dev에서 DB는 종속성을 유지할 필요가 없어서 사용하지 않음
+    - prod에서는 DB를 따로 분리된 EC2에 올리기에 사용하지 않음
+
+7. Environment Variable
+  - EC2안에 .env파일에 넣고 사용할 계획임
+  - 일반사용자에게서 감추면 좋지만 드러나도 큰 상관이 없는 변수들을 관리할 것임
+  - 예: DB url, DB username
+
+8. Secret 관리
+  - 환경변수와 달리 노출이 되면, 상당한 보안적 헛점이 들어남. 그래서 보안을 상당히 신경써야함.
+  - Docker Compose Secret, github Secrets, AWS Secrets 중 github Secrets을 고름.
+   - Dokcer Compose Secret은 한 EC2안에서 Secret과 서비스를 다루기에 하나만 털리면 다 털림. 이는 보안적으로 좋지 않다고 봄.
+   - AWS Secrets은 다른 클라우드 서비스를 사용한다면 무용지물이 됨.
+   - github Secrets도 CI위치를 바꾸면 무용지물이지만 CI는 계속 여기서 사용할 것이기에 단점이 발생하지 않음.
+
+9. Container Restart 정책
+  - dev
+    - no
+    - dev에서는 간단하게 container가 꺼지면 재시작 없도록 할 것임
+    - 개발단계에서 container가 꺼지면 왜 꺼졌는지 확인하고 에러를 해결하는 것이 중요하기에, 개발자가 확인하고 문제를 해결하기 전에 자동으로 다시 시작하면 같은 에러가 발생함. 
+  - prod
+    - unless-stopped
+    - 서비스가 중단되면 안되기에 비정상적으로 종료면 자동으로 다시 켜지도록 설정.
+    - 정상적으로 종료했으면 다시 부팅할 때 자동으로 시작하지는 않음. Auto-Scaling을 한다면 자동으로 container를 실행하는 것이 필요하지만 아직은 아님.
+
+10. Image Registry
+  - Docker Hub, GHCR, ECR중 GHCR 선택
+  - 프로젝트가 Github를 주로 사용할 것이 확정적이여서 이 action을 잘 활용할 수 있는 GHCR로 선택함.
+
+11. Image Tag 정책
+  - Git SHA: latest처럼 간단하고 빠르지만 SHA이기에 마지막 버전을 구분할 수 있어서 V1에 적합하다고 생각함.
+
 ### 4. 현재 구조의 한계 정의
+
+1. 가용성 
+    - dev는 nginx, FE, BE, DB가 한 EC2에, prod 앱서버는 nginx, FE, BE가 한 EC2에 몰려있어서 해당 인스턴스 하나가 죽으면 관련 기능이 통째로 중단됨.
+    - ALB를 쓰지 않고 nginx가 유일한 진입점이라, nginx가 떠 있는 EC2 자체가 곧 단일 장애점이 됨.
+
+2. 확장성 (수평 확장 불가)
+    - EC2 대수가 고정(dev 1대, prod 2대)이고 Docker Compose 자체는 오케스트레이션 기능이 없어서, 실제 트래픽이 목표치(7RPS)를 넘어도 인스턴스를 자동으로 늘릴 수 없음.
+    - Container Restart 정책에서도 "Auto-Scaling을 한다면 필요하지만 아직은 아님"이라고 정했음. — 지금 구조는 수직 확장(인스턴스 교체) 외에는 대응 수단이 없음.
+
+3. 리소스 여유 부족
+    - 메모리 예산(nginx 100 + FE 100 + BE 1024 + OS 500 + MySQL 500 = 2.2GiB)이 t4g.small의 실제 메모리(2GiB)보다 큼. 트래픽이 조금만 늘어나거나 BE(JVM) 메모리 사용이 튀면 OOM 위험이 있음.
+    - Prod DB(t4g.micro, 1GiB)도 여유가 빠듯해서 커넥션이나 쿼리 부하가 늘면 같은 문제가 생길 수 있음. 
+
+4. Dev 데이터 안정성
+    - Dev EC2가 Spot이라 예고 없이 회수될 수 있음. DB Volume 사용 여부가 문서 내 "2. Docker 컨테이너 구성 설계"와 "6. Volume" 항목에서 서로 다르게 적혀 있는데("1. dev 환경" 항목은 Volume 사용, "6. Volume" 항목은 미사용), 어느 쪽으로 가더라도 Spot 회수 시 DB가 초기화되거나 유실될 위험 자체는 남아있음. 이 두 항목은 한쪽으로 통일해서 정리가 필요해 보임.
+
+5. 보안 노출면
+    - SSH 22가 dev, prod 앱서버 모두 출발지 제한 없이 열려있음. nginx, FE, BE가 한 EC2에 같이 있다 보니 이 EC2가 뚫리면 SSH 접근 경로까지 함께 노출됨.
+    - Docker Network를 dev, prod 모두 분리하지 않기로 했기 때문에(3-2), FE 컨테이너가 침해당하면 DB로 가는 경로까지 비교적 쉽게 닿을 수 있는 구조.
+
+6. 운영 / 관측성 부재
+    - 로깅이 stdout, stderr뿐이고 중앙에서 로그를 모으거나 이상 상황을 알려주는 체계(Loki/Promtail 등)가 없음. 장애가 나도 사용자 신고 전까지 팀이 못 알아챌 가능성이 있음.
+
+7. 구조적 결합도
+    - 유통기한 알림 배치 작업을 BE 프로세스 안에 그대로 두기로 해서, 배치가 도는 동안 API 요청 처리와 CPU/메모리 자원을 함께 나눠 써야 함. MAU가 작아 지금은 감수하고 있지만 배치가 커지면 분리할 계획
+
+> 위 항목들은 대부분 "v1을 빠르게 구축한다"는 목표를 위해 의도적으로 감수한 트레이드오프이며, 2단계/3단계(CI/CD 설계)나 이후 스케일업 단계에서 순차적으로 보완할 부분으로 남겨둠.
 
 ## 2단계: CI(지속적 통합) 파이프라인 설계
 ### 1. CI 도구 선택 및 필요성
@@ -119,4 +228,4 @@
 ### 2. EC2 + Docker Compose CD Pipeline 설계
 ### 3. 배포 전략 결정
 ### 4. 배포 검증 및 Rollback 설계
-### 5. 배포 보안 설계
+### 5. 배포 보안 설계![alt](url)
