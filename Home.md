@@ -48,7 +48,7 @@
 
 | 분류 | 기술 |
 |------|------|
-| Frontend | React, TypeScript |
+| Frontend | React, Next.js, TypeScript |
 | Backend | Spring Boot |
 | DevOps | GitHub Actions, Docker, Nginx, AWS |
 | AI | Python, Pytorch, Claude |
