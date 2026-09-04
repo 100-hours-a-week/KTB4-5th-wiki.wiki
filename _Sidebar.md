@@ -6,6 +6,18 @@
 - [[AI 위키|AI-Wiki]]
 - [[클라우드 위키|Cloud-Wiki]]
 
+### ⚙️BE
+- 
+
+### 🧩FE
+- [[기술 검토 및 스택 선정|https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/%5BFE%5D-%EA%B8%B0%EC%88%A0-%EA%B2%80%ED%86%A0-%EB%B0%8F-%EC%8A%A4%ED%83%9D-%EC%84%A0%EC%A0%95]]
+
+### 🤖AI
+- 
+
+### ☁️Cloud
+- 
+
 <details>
 <summary>애자일</summary>
 
