@@ -96,6 +96,52 @@
 ### 아키텍처 다이어그램
 <img width="3054" alt="image-12" src="https://github.com/user-attachments/assets/8003187b-0591-43e0-a625-f1a0d108eeac" />
 
+(이미지가 안 보이는 환경을 위한 Mermaid 버전 — AWS 인프라 구성만, CI/CD는 제외)
+
+```mermaid
+flowchart TB
+    Client(["사용자 Client<br/>Web / Mobile"])
+
+    subgraph DEV["Dev EC2 — t4g.small (Spot)"]
+        DevInfo["SG In: 80,443,22 · Out: 80,443<br/>Restart Policy: no"]
+        DevNginx["nginx<br/>80/443 → HTTPS 리다이렉트"]
+        DevInfo -.- DevNginx
+        DevFE["FE :3000"]
+        DevBE["BE Spring/JVM :8080<br/>non-root · DB healthcheck 대기 후 기동"]
+        DevDB[("MySQL :3306<br/>로컬 디스크, Volume 미사용<br/>재배포 시 초기화")]
+        DevNginx -->|"/  :3000"| DevFE
+        DevNginx -->|"/api  :8080"| DevBE
+        DevBE -->|":3306"| DevDB
+    end
+
+    subgraph PRODVPC["Prod VPC — ap-northeast-2"]
+        subgraph PRODAPP["Prod 앱서버 EC2 — t4g.small (On-Demand)"]
+            ProdAppInfo["SG In: 80,443,22 · Out: 80,443,3306(→DB)<br/>리소스 제한 · Restart: unless-stopped"]
+            ProdNginx["nginx<br/>80/443 → HTTPS 리다이렉트"]
+            ProdAppInfo -.- ProdNginx
+            ProdFE["FE :3000"]
+            ProdBE["BE Spring/JVM :8080"]
+            ProdNginx -->|"/  :3000"| ProdFE
+            ProdNginx -->|"/api  :8080"| ProdBE
+        end
+        subgraph PRODDB["Prod DB서버 EC2 — t4g.micro (Private Subnet)"]
+            ProdDBInfo["SG In: 3306(출발지=앱서버 SG만),22<br/>Out: 없음"]
+            ProdDB[("MySQL :3306<br/>Volume 미사용")]
+            ProdDBInfo -.- ProdDB
+        end
+        ProdBE -->|"3306, private"| ProdDB
+    end
+
+    subgraph LOG["로깅"]
+        CW["AWS CloudWatch Logs<br/>stdout/stderr 수집"]
+    end
+
+    Client -->|"dev.example.com : 80/443"| DevNginx
+    Client -->|"example.com : 80/443"| ProdNginx
+    DEV -.로그 전송.-> CW
+    PRODAPP -.로그 전송.-> CW
+    PRODDB -.로그 전송.-> CW
+```
 **다이어그램 설계 의도** 
 
 - **Dev: nginx + FE + BE + MySQL을 EC2(t4g.small, Spot) 한 대에 통합** — nginx, FE는 리소스 사용량이 적어 이보다 더 잘게 나눠 지원하는 EC2가 없고, dev는 다양한 테스트를 위해 컨테이너 리소스도 제한하지 않음. 안정성보다 빠른 구축과 비용 절감(Spot 65% 할인)을 우선한 구성.
