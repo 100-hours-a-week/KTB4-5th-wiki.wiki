@@ -18,6 +18,65 @@
 
 ---
 
+## CD 파이프라인 다이어그램
+
+(10~14번 결정사항을 한눈에 보기 위한 Mermaid 다이어그램)
+
+```mermaid
+flowchart TB
+    CIImage[["GHCR 이미지 (2단계 CI 산출물)<br/>Git SHA 태그"]]
+
+    subgraph TRIGGER["10. 배포 트리거"]
+        DevMerge["dev 브랜치 merge"]
+        MainMerge["main 브랜치 merge"]
+        DevAuto["Dev: 자동 배포<br/>Continuous Deployment"]
+        ProdApproval{"Prod: 수동 승인<br/>Continuous Delivery"}
+        DevMerge --> DevAuto
+        MainMerge --> ProdApproval
+    end
+
+    CIImage -.-> DevMerge
+    CIImage -.-> MainMerge
+
+    subgraph PIPE["11·12. SSH 배포 파이프라인 (Rolling Update)"]
+        PreCheck["배포 전: 현재 컨테이너 상태 확인"]
+        EnvUpdate["GitHub Actions Secret → 서버 .env 갱신"]
+        Pull["docker compose pull<br/>최신 이미지"]
+        Up["docker compose up -d<br/>컨테이너 재기동"]
+        PreCheck --> EnvUpdate --> Pull --> Up
+    end
+
+    DevAuto --> PreCheck
+    ProdApproval -->|승인| PreCheck
+
+    subgraph VERIFY["13. 배포 검증 · Rollback"]
+        Health{"Health Check<br/>/health 응답 확인"}
+        Success(["배포 완료"])
+        Rollback["Rollback<br/>직전 Git SHA 이미지로 재기동"]
+        PrevImage["Previous Image로 복구 완료"]
+        Health -->|성공| Success
+        Health -->|실패| Rollback
+        Rollback --> PrevImage
+    end
+
+    Up --> Health
+    Rollback -.직전 이미지로 재실행.-> Up
+
+    subgraph SEC["14. 배포 보안"]
+        SSHKey["SSH Key<br/>GitHub Actions Secret 등록"]
+        GHSecret["GitHub Actions Secret<br/>SSH Key · DB정보 · JWT 등"]
+        IAMLog["IAM 읽기전용<br/>CloudWatch 로그 조회용<br/>배포 권한 없음"]
+        GHSecret -.포함.- SSHKey
+    end
+
+    GHSecret -.주입.-> EnvUpdate
+    SSHKey -.접속.-> PreCheck
+```
+
+> 참고: Health Check만으로는 특정 API만 깨진 경우를 못 잡음(13번 트레이드오프) — Smoke Test는 v1 미도입, 추후 서비스가 커지면 검토. IAM은 CD 파이프라인 실행 자체(SSH)에는 쓰이지 않고, 팀원들의 CloudWatch 로그 조회 전용으로만 부여됨(14번).
+
+---
+
 ### 10. CD 적용 범위 및 방식 결정
 - **상황**: 2단계 CI까지는 자동으로 Docker Image가 만들어지지만, 실제 EC2에 반영하는 과정은 여전히 사람이 SSH로 접속해 `docker compose pull` / `up -d`를 수동 실행해야 함. dev는 AI 1명, 풀스택 3명, 클라우드 1명 전체 팀이 매일 붙어서 확인하는 공유 테스트 환경이라, 변경사항 반영 속도가 곧 개발 속도에 직결됨. 반면 prod는 KTB 훈련생 등 실사용자가 실제로 쓰는 환경인데, CI 통과만으로 바로 실사용자에게 노출하기엔 검증이 충분하지 않다고 느껴짐. 게다가 클라우드 담당이 1명뿐이라, 배포 이후 문제가 생겼을 때 누군가 지켜보고 있는 시점에 배포되는 편이 대응에 유리함.
 - **결론**:
