@@ -16,7 +16,9 @@
 1. 
 
 ### ☁️Cloud
-1. 
+1. [[Cloud 1단계 배포 설계|https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/%5BFE%5D-%EA%B8%B0%EC%88%A0-%EA%B2%80%ED%86%A0-%EB%B0%8F-%EC%8A%A4%ED%83%9D-%EC%84%A0%EC%A0%95]]
+2. [[Cloud 2단계 CI 설계|https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/Cloud-2%EB%8B%A8%EA%B3%84-CI]]
+3. [[Cloud 3단계 CD 설계|https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/Cloud-3%EB%8B%A8%EA%B3%84-CD]]
 
 <details>
 <summary>애자일</summary>
