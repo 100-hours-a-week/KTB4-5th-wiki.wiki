@@ -11,7 +11,7 @@
 - 제품 개수와 중량·용량을 ERD의 `measure_type`에 따라 배타적으로 표현하고, 확인된 측정량은 `G` 또는 `ML`로 표준화합니다.
 - 서비스가 처리할 수 있는 고정된 카테고리와 상태값만 반환합니다.
 - 불확실한 결과는 사용자 확인 대상으로 전달합니다.
-- 레시피 추천은 MySQL의 `recipes`, `recipe_ingredients`, `recipe_steps`에서 후보를 조회한 뒤 규칙 점수의 근거를 함께 반환합니다.
+- 레시피 추천은 백엔드가 전달한 재료로 후보를 검색하고 AI PostgreSQL의 레시피 원본을 사용해 규칙 점수의 근거를 함께 반환합니다.
 
 이 계약을 지키면 문자 인식·분류 모델이나 제한적으로 사용하는 외부 인공지능 서비스를 교체하더라도 앱은 같은 응답 형식을 사용할 수 있습니다. 외부 API 사용량을 줄이고 자체 모델의 처리 비중을 높일 때도 서비스 코드의 변경 범위를 최소화할 수 있습니다.
 
@@ -23,23 +23,22 @@ flowchart TD
     B -->|업로드 주소 발급| U
     U -->|이미지 업로드| S[(S3)]
     B -->|분석 요청| A[AI Model API]
-    A --> TQ[입력 유형 판별 큐]
-    TQ --> T{MobileNetV3 유형 판별}
-    T -- 영수증 --> RQ[영수증 분석 큐]
-    T -- 식품 실물 --> PQ[실물 분석 큐]
+    A --> Q[FastAPI 인메모리 작업 큐]
+    Q --> W[단일 분석 워커]
+    W --> T{MobileNetV3 유형 판별}
+    T -- 영수증 --> R[영수증 분석<br/>OCR·상품 사전·필요 시 Gemma]
+    T -- 식품 실물 --> P[실물 분석<br/>바코드·포장 문자·식품 후보]
     T -- 미인식 --> N[재촬영·직접 입력]
-    RQ --> R[영수증 분석<br/>OCR·상품 사전·필요 시 Gemma]
-    PQ --> P[실물 분석<br/>바코드·포장 문자·식품 후보]
-    R --> VQ[공통 결과 검증 큐]
-    P --> VQ
-    VQ --> X[임시 분석 결과]
+    R --> V[공통 결과 검증]
+    P --> V
+    V --> X[인메모리 임시 분석 결과]
     X --> B
     B -->|결과 확인·수정| U
     U -->|사용자 확정| B
     B --> I[(냉장고 재고)]
 ```
 
-그림에서는 전체 서비스 경계와 유형별 분기만 보여줍니다. 캐시 조회, 상품·별칭·비식품 사전, 외부 인공지능 API 보완, 단계별 재시도와 피드백 저장은 아래 모델 호출 조건과 API 명세에서 설명합니다. 상품·별칭·보관기간 사전은 현재 ERD에 없는 AI 보조 데이터이므로 서비스 핵심 ERD의 테이블인 것처럼 가정하지 않습니다.
+그림에서는 전체 서비스 경계와 유형별 분기만 보여줍니다. 분석 작업의 큐·상태·결과는 단일 FastAPI 인스턴스의 메모리에만 존재하며 SQS나 데이터베이스 작업 큐에 저장하지 않습니다. 레시피 원본은 AI PostgreSQL에서 관리하고, 백엔드 MySQL의 레시피 테이블은 동기화된 사본으로 사용합니다. 상품·별칭·비식품·보관기간 보조 자료의 저장 위치는 아직 정하지 않았습니다.
 
 AI Model API는 외부 사용자에게 직접 공개하지 않습니다. 인증, 냉장고 소유권 확인, 요청량 제한은 서비스 백엔드가 담당하고 AI API는 내부 서비스 인증을 통과한 요청만 받습니다.
 
@@ -50,13 +49,16 @@ AI Model API는 외부 사용자에게 직접 공개하지 않습니다. 인증,
 | 영역 | 담당 기능 | 담당하지 않는 기능 |
 | --- | --- | --- |
 | PWA | 촬영·파일 선택, 이미지 크기 조절·압축, S3 업로드, 작업 상태 조회, 결과 확인·수정 | 분류, 문자 인식, 상품 판별, 보관기간 계산, 추천 순위 계산 |
-| 서비스 백엔드 | 인증·권한, Presigned URL 발급, 분석 작업 생성, 재고 저장, 결과 조회 | 모델 추론 |
-| EC2 AI 워커 | 전처리, MobileNetV3 입력 유형 분류, PP-OCRv5 문자 인식, 바코드, 승인된 보조 사전 조회, 필요한 경우 Gemma, 결과 정규화·상태 판정 | 사용자 인증과 냉장고 권한 판단 |
-| 레시피 추천 모듈 | MySQL 레시피 조회, 호출자가 전달한 제외 재료 적용, 임박도·보유율 규칙 점수 계산 | 이미지 업로드와 재고 원본 변경 |
+| 서비스 백엔드 | 인증·권한, Presigned URL 발급, MySQL 재료 관리, 사용자 확정 재고 저장, AI 작업 상태 중계, 레시피 동기화 실행 | 모델 추론, AI PostgreSQL 원본 수정 |
+| FastAPI 분석 런타임 | 인메모리 접수 큐·상태·결과, 파이프라인 조정, CPU 추론 실행 분리 | 영속 작업 복구, 사용자 인증과 냉장고 권한 판단 |
+| 레시피 추천 모듈 | 전달받은 재료 검증, AI PostgreSQL 레시피 검색, 제외 재료 적용, 임박도·보유율 규칙 점수 계산 | 백엔드 MySQL 재료 수정 |
+| 레시피 동기화 모듈 | AI PostgreSQL의 변경 레시피를 안정 식별자와 버전으로 제공 | 백엔드 MySQL 직접 접속·수정 |
 
 브라우저 기기 성능에 따라 결과가 달라지지 않도록 자체 모델 추론은 EC2에서 수행합니다. 외부 API로 보완하는 요청의 추론은 해당 공급자 환경에서 실행하며, 호출과 결과 검증은 서버에서 담당합니다. PWA의 이미지 리사이즈·압축은 추론이 아니라 전송량을 줄이기 위한 입력 준비 단계입니다.
 
-초기 출시에서는 AWS 그래픽 처리장치를 사용하지 않습니다. EC2 `m7i.xlarge` 중앙처리장치에 입력 유형, 영수증, 실물, Gemma 보완 작업자를 모델별로 하나씩 실행합니다. 동일 모델은 한 번에 한 요청만 처리하지만 서로 다른 모델 작업자는 파이프라인처럼 동시에 동작합니다. Qwen-VL과 vLLM은 운영 구성에 포함하지 않으며, 자체 경로가 품질 또는 처리시간 기준을 충족하지 못한 요청만 월 12만 원 한도에서 외부 인공지능 API로 보완합니다.
+초기 출시에서는 AWS 그래픽 처리장치를 사용하지 않습니다. 단일 FastAPI 인스턴스가 `asyncio.Queue` 하나와 인메모리 작업 상태를 소유하고, 소비자 코루틴 하나가 분석 파이프라인을 순서대로 실행합니다. CPU 추론은 FastAPI 이벤트 루프를 막지 않도록 전용 실행기에서 수행합니다. 실행기를 스레드로 할지 자식 프로세스로 할지와 작업자 수는 실제 모델의 스레드 안전성·메모리 측정 전까지 확정하지 않습니다. Uvicorn 웹 worker는 큐가 분리되지 않도록 1개로 제한합니다.
+
+프로세스 재시작·배포·EC2 중지 시 대기·처리·완료 작업이 모두 사라집니다. 이 동작을 MVP의 명시적 제약으로 수용하며 자동 복구를 보장하지 않습니다. 종료 시 신규 접수를 중단하고 정해진 유예시간 동안 진행 작업을 기다리되, 유예시간 값은 운영 측정 후 확정합니다. 서비스 제공 시간에는 AI 인스턴스를 실행 상태로 유지해야 하며, 중지된 동안 서비스 백엔드는 작업을 대신 보관하지 않고 `503 AI_GATEWAY_UNAVAILABLE`과 직접 입력 경로를 제공합니다.
 
 ### 2.1 모델별 역할과 호출 조건
 
@@ -89,7 +91,7 @@ Gemma는 OCR에 없는 상품명을 새로 만들거나 최종 상품명을 자�
 | `expiration.date` | `ingredients.expiration_date` | 재고 저장 시 필수. AI가 확정하지 못하면 사용자가 날짜를 입력해야 저장 가능 |
 | `image.objectKey` | `ingredients.ingredient_image_key` | 사용자 확정 후 서비스가 필요할 때 복사·연결하며 최대 512자로 검증 |
 
-ERD에는 분석 작업·피드백 테이블과 상품·별칭·보관기간 사전 테이블이 정의되어 있지 않습니다. 해당 데이터는 별도 AI 저장소의 후속 스키마가 승인되기 전까지 이 문서가 MySQL 영속화를 보장하지 않습니다. 또한 알레르기·비선호·취향 테이블도 없으므로 추천 API는 호출자가 전달한 제외 재료만 적용하며, 영속 설정 조회를 가정하지 않습니다.
+백엔드 MySQL ERD에는 분석 작업·피드백·상품·별칭·보관기간 테이블이 없습니다. 분석 작업·결과는 FastAPI 메모리에만 두고, AI PostgreSQL에는 레시피 원본을 저장합니다. AI PostgreSQL의 물리 테이블 명세, 외부 레시피 공급자와 보조 자료의 저장 위치는 아직 확정되지 않았으므로 이 문서에서 임의로 정의하지 않습니다. 또한 백엔드 ERD에는 알레르기·비선호·취향 테이블도 없으므로 추천 API는 호출자가 전달한 제외 재료만 적용합니다.
 
 ### 2.3 현재 검증 상태가 API에 미치는 영향
 
@@ -169,8 +171,9 @@ UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
 | --- | --- | --- |
 | `POST` | `/ai/v1/analyses` | 이미지 분석 작업 생성 |
 | `GET` | `/ai/v1/analyses/{analysisId}` | 작업 상태와 분석 결과 조회 |
-| `POST` | `/ai/v1/analyses/{analysisId}/feedback` | 사용자가 확정한 값을 모델 개선 데이터로 수집 |
+| `POST` | `/ai/v1/analyses/{analysisId}/feedback` | 사용자 확정값 전달. 영속 저장소·보관정책 승인 전에는 활성화하지 않음 |
 | `POST` | `/ai/v1/recipe-recommendations` | ERD 형식의 재고와 호출자가 전달한 제외 재료를 이용해 레시피 추천 |
+| `GET` | `/ai/v1/recipe-sync/changes` | 백엔드가 AI PostgreSQL의 변경 레시피를 커서 기반으로 조회 |
 | `GET` | `/ai/v1/models/status` | 배포 모델 버전과 서비스 준비 상태 확인 |
 
 이미지는 AI API에 Base64로 직접 전달하지 않습니다. 서비스 백엔드가 접근 시간이 제한된 저장소 참조를 전달하여 요청 크기와 메모리 사용량을 줄입니다.
@@ -220,13 +223,15 @@ UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
 
 접수 전에 서비스는 로그인 사용자에게 발급한 업로드 경로인지, 허용된 버킷·파일 형식·크기인지, 객체가 실제로 존재하는지를 확인합니다. `sha256`은 PWA가 보낸 값을 그대로 신뢰하지 않고 업로드 완료 시 서버 또는 저장소 검증 절차에서 얻은 값과 대조합니다. 검증된 객체 키와 해시만 분석 작업에 고정하여 다른 사용자의 객체 키 대입과 업로드 후 파일 교체를 막습니다.
 
-내부 단계는 `TYPE_QUEUED`, `CLASSIFYING`, `RECEIPT_QUEUED`, `PRODUCT_QUEUED`, `EXTRACTING`, `GEMMA_QUEUED`, `ENRICHING`, `EXTERNAL_FALLBACK`, `VALIDATING`으로 추적합니다. PWA에는 내부 모델 이름을 노출하지 않습니다. 접수 후 작업자가 가져가기 전에는 `QUEUED`, 처리 중에는 `PROCESSING`, 종료 후에는 `COMPLETED` 또는 `FAILED`로 단순화해 보여줍니다. 각 단계 전환은 같은 `analysisId`를 사용하며 중복 메시지가 와도 최종 결과를 두 번 저장하지 않습니다. 모델 추론 자체는 장애 시 반복될 수 있으므로 단계별 점유·완료 기록으로 불필요한 재실행을 줄입니다.
+내부 단계는 `QUEUED`, `CLASSIFYING`, `EXTRACTING`, `ENRICHING`, `EXTERNAL_FALLBACK`, `VALIDATING`으로 추적합니다. PWA에는 내부 모델 이름을 노출하지 않습니다. 인메모리 큐에서 기다릴 때는 `QUEUED`, 소비자가 가져간 뒤에는 `PROCESSING`, 종료 후에는 `COMPLETED` 또는 `FAILED`로 보여줍니다. 별도 메시지 재전달이나 영속 단계 점유는 없으며 한 작업은 소비자 하나가 순서대로 처리합니다.
+
+`analysisId`, `requestId` 멱등성, 상태와 완료 결과의 유효 범위는 현재 FastAPI 프로세스 수명으로 제한됩니다. 재시작 뒤에는 기존 ID 조회가 `404 ANALYSIS_NOT_FOUND`가 될 수 있으며, 서비스 백엔드는 새 요청으로 다시 접수하거나 직접 입력을 제공합니다. 완료 결과의 TTL과 최대 보관 건수는 메모리 측정 전까지 숫자를 임의로 정하지 않습니다.
 
 ### 5.2 분석 결과 조회
 
 `GET /ai/v1/analyses/{analysisId}`
 
-아래 응답은 계약을 설명하기 위한 예시입니다. 현재 모델이 `RECOGNIZED` 후보 승인 기준을 통과했다는 실측 결과가 아닙니다. 실제 운영에서 `RECOGNIZED`는 2.2절의 승인 조건을 충족한 경로에만 허용하며, 사용자 확인 없이 재고에 저장하지 않습니다.
+아래 응답은 계약을 설명하기 위한 예시입니다. 현재 모델이 `RECOGNIZED` 후보 승인 기준을 통과했다는 실측 결과가 아닙니다. 실제 운영에서 `RECOGNIZED`는 2.3절의 승인 조건을 충족한 경로에만 허용하며, 사용자 확인 없이 재고에 저장하지 않습니다.
 
 #### 성공 예시: 실물 사진
 
@@ -343,9 +348,9 @@ AI 예상은 단일 확정 날짜보다 기간으로 반환합니다. `ingredien
 }
 ```
 
-피드백은 원본 추론 결과를 덮어쓰지 않습니다. `모델 예측`, `사용자 확정값`, `수정 차이`를 별도로 보관해야 모델별 오류율을 계산하고 학습 데이터를 만들 수 있습니다.
+피드백을 활성화한다면 원본 추론 결과를 덮어쓰지 않고 `모델 예측`, `사용자 확정값`, `수정 차이`를 별도로 보관해야 합니다. 현재 합의된 AI PostgreSQL 범위는 레시피 원본이며 피드백 물리 스키마·보관기간·동의 철회 처리는 아직 정하지 않았습니다. 따라서 해당 사항이 승인되기 전에는 이 엔드포인트를 구현 완료로 간주하지 않습니다.
 
-정상적으로 기록되면 HTTP `201 Created`와 다음 응답을 반환합니다. `RECORDED`는 저장됐다는 뜻이며 학습 정답으로 승인됐다는 뜻이 아닙니다.
+향후 저장 정책이 승인되어 정상적으로 기록되면 HTTP `201 Created`와 다음 응답을 반환합니다. `RECORDED`는 저장됐다는 뜻이며 학습 정답으로 승인됐다는 뜻이 아닙니다.
 
 ```json
 {
@@ -409,8 +414,19 @@ AI 예상은 단일 확정 날짜보다 기간으로 반환합니다. `ingredien
   "recommendationMode": "EXCLUDE_EXPIRED",
   "recommendations": [
     {
-      "recipeId": 1024,
+      "source": "RECIPE_SOURCE_TBD",
+      "sourceRecipeId": "source-recipe-1024",
+      "sourceRevision": "revision-token-example",
       "name": "두부 대파 조림",
+      "imageUrl": null,
+      "baseServings": 2,
+      "ingredients": [
+        {"ingredientNo": 1, "name": "두부", "amountText": "300g", "measureType": "WEIGHT", "amountValue": 300, "unit": "G"},
+        {"ingredientNo": 2, "name": "대파", "amountText": "1대", "measureType": "COUNT", "amountValue": 1, "unit": "EA"}
+      ],
+      "steps": [
+        {"stepNo": 1, "instruction": "두부와 대파를 손질합니다.", "imageUrl": null}
+      ],
       "score": 0.89,
       "scoreBreakdown": {
         "expiringIngredient": 0.35,
@@ -422,15 +438,16 @@ AI 예상은 단일 확정 날짜보다 기간으로 반환합니다. `ingredien
       "usesExpiringIngredients": ["두부"],
       "missingIngredients": ["진간장"],
       "excludedIngredientCheck": "PASSED",
-      "reason": "내일 소비기한이 도래하는 두부를 모두 사용할 수 있고 추가 재료가 한 가지뿐입니다.",
-      "source": {"type": "CURATED_RECIPE", "referenceId": 1024}
+      "reason": "소비기한이 가까운 두부를 사용할 수 있고 추가 재료가 한 가지뿐입니다."
     }
   ],
   "generatedAt": "2026-08-31T10:20:00+09:00"
 }
 ```
 
-초기 출시의 레시피 원문과 조리법은 MySQL의 `recipes`, `recipe_ingredients`, `recipe_steps`에서 가져옵니다. `status=ACTIVE`인 레시피만 후보로 사용하고 재료와 단계는 각각 `ingredient_no`, `step_no` 순으로 조회합니다. `recipeId`와 `ingredientId`는 ERD의 `BIGINT`에 맞춘 JSON 정수입니다.
+AI는 백엔드가 전달한 재료를 기준으로 승인된 출처에서 레시피를 검색하고, 검증·정규화한 원본을 AI PostgreSQL에 저장한 뒤 추천합니다. 실제 외부 레시피 공급자, 검색 API, 이용 허용 범위는 아직 정하지 않았으므로 `RECIPE_SOURCE_TBD`는 계약 구조를 보여주는 예시일 뿐 실제 코드값이 아닙니다. 공급자가 확정되기 전에는 외부 검색 기능이 준비됐다고 간주하지 않습니다.
+
+AI와 백엔드의 데이터베이스 대리키는 공유하지 않습니다. 추천 응답은 AI가 관리하는 `source`, `sourceRecipeId`, `sourceRevision`을 안정 식별자로 사용하며 백엔드 MySQL의 `recipe_id`를 미리 생성하거나 추측하지 않습니다. 추천 응답은 동기화 전에도 화면을 구성할 수 있도록 ERD 대응 레시피 스냅샷을 포함합니다. 실제로 반환·저장할 수 있는 원문 범위는 공급자 이용 조건 확인 후 축소될 수 있습니다. 백엔드는 동기화 전 레시피를 MySQL에 이미 존재한다고 가정하지 않습니다.
 
 추천 캐시는 ERD의 인메모리 계약에 맞춰 `refrigeratorId`, `inventoryFingerprint`, `recommendationId`, `recommendationMode`, `generatedAt`을 유지합니다. `recommendationMode`는 `INCLUDE_EXPIRED` 또는 `EXCLUDE_EXPIRED`만 허용하며, 기본값은 안전한 `EXCLUDE_EXPIRED`입니다. `inventoryFingerprint`는 추천 생성 시점 재고의 정규화된 SHA-256 값이며 응답과 캐시 키 검증에 사용합니다.
 
@@ -438,7 +455,45 @@ AI 예상은 단일 확정 날짜보다 기간으로 반환합니다. `ingredien
 
 요청 검증은 ERD의 CHECK 조건과 동일하게 수행합니다. `COUNT`이면 `quantity`는 1~100의 정수이고 `weightValue=null`, `weightUnit=NONE`이어야 합니다. `WEIGHT`이면 `quantity=null`, `weightValue>0`, `weightUnit`은 `G` 또는 `ML`이어야 합니다. `expirationDate`는 항상 필요하며, `ingredientId`가 해당 `refrigeratorId`의 재고인지 서비스 백엔드가 확인한 뒤 호출합니다. 조건을 어기면 HTTP `400 INVALID_REQUEST`를 반환합니다.
 
-## 8. 모델 준비 상태 API
+## 8. 레시피 동기화 API
+
+`GET /ai/v1/recipe-sync/changes?cursor={opaqueCursor}&limit={limit}`
+
+백엔드의 주기 작업이 호출하는 내부 API입니다. AI가 백엔드 MySQL에 직접 접속하지 않으며, 백엔드가 응답을 검증하고 자신의 트랜잭션으로 `recipes`, `recipe_ingredients`, `recipe_steps`를 갱신합니다.
+
+```json
+{
+  "items": [
+    {
+      "source": "RECIPE_SOURCE_TBD",
+      "sourceRecipeId": "source-recipe-1024",
+      "sourceRevision": "revision-token-example",
+      "status": "ACTIVE",
+      "name": "두부 대파 조림",
+      "imageUrl": null,
+      "baseServings": 2,
+      "ingredients": [
+        {"ingredientNo": 1, "name": "두부", "amountText": "300g", "measureType": "WEIGHT", "amountValue": 300, "unit": "G"}
+      ],
+      "steps": [
+        {"stepNo": 1, "instruction": "두부를 먹기 좋은 크기로 자릅니다.", "imageUrl": null}
+      ]
+    }
+  ],
+  "nextCursor": "opaque-cursor-example",
+  "hasMore": false
+}
+```
+
+`cursor`는 백엔드가 해석하지 않는 불투명 값입니다. 최초 동기화의 cursor 표현, 페이지 크기 상한, 실제 주기, 인증 방식은 아직 합의되지 않았으므로 구현 시 확정해야 합니다. 한 페이지를 MySQL 트랜잭션으로 성공 반영한 뒤에만 백엔드가 `nextCursor`를 자체 저장합니다. 같은 페이지를 다시 받아도 `UNIQUE(source, source_recipe_id)`와 `sourceRevision`으로 멱등 반영합니다.
+
+부모 레시피와 재료·단계는 한 트랜잭션으로 반영합니다. 재료와 단계는 각각 `ingredientNo`, `stepNo` 순서를 보존하며 같은 원천 버전의 자식 집합으로 교체합니다. 원천에서 더 이상 제공하지 않는 레시피는 삭제하지 않고 `status=INACTIVE` 변경 항목으로 전달합니다. `sourceRevision`은 동일 여부 확인용 불투명 토큰이며 문자열 대소 비교로 최신 순서를 판단하지 않습니다. 동기화 실패 시 기존 MySQL 사본을 유지하고 같은 cursor 페이지부터 재시도합니다.
+
+동기화 항목은 MySQL ERD 제약을 통과해야 합니다. `recipe_ingredients.measureType`은 `COUNT`, `WEIGHT`, `VOLUME`, `UNKNOWN` 중 하나이고 `amountValue`·`unit` 조합도 해당 유형과 일치해야 합니다. 백엔드는 페이지 적용 전에 전체 항목을 검증하고, 한 항목이라도 실패하면 페이지 전체를 롤백한 뒤 cursor를 전진시키지 않습니다. 수정된 페이지를 같은 cursor로 다시 받아 멱등하게 재처리합니다.
+
+변경 cursor가 비활성화 이벤트까지 전달하려면 AI PostgreSQL에 순서가 안정적인 변경 이력 또는 이에 준하는 조회 구조가 필요합니다. 물리 구조와 변경 이력 보관기간은 아직 미정이며, 백엔드의 최대 동기화 지연보다 짧게 삭제해서는 안 됩니다. `recipes.synced_at`은 백엔드가 해당 원천 버전을 성공 반영한 시각으로 기록합니다.
+
+## 9. 모델 준비 상태 API
 
 `GET /ai/v1/models/status`
 
@@ -459,7 +514,7 @@ AI 예상은 단일 확정 날짜보다 기간으로 반환합니다. `ingredien
 
 `serviceStatus`는 `STARTING`, `READY`, `DEGRADED`, `UNAVAILABLE` 중 하나입니다. 모델 파일이 존재한다는 이유만으로 `ready=true`를 반환하지 않고, 로딩과 최소 상태 점검을 통과해야 준비 상태로 표시합니다. 외부 API 장애만 있고 자체 기본 경로가 가능하면 `DEGRADED`로 표시합니다.
 
-## 9. 오류 처리
+## 10. 오류 처리
 
 분석 작업 생성은 이미지 내용을 추론하기 전에 `202 Accepted`를 반환합니다. 따라서 흐림·비대상 이미지·추론 실패는 생성 요청의 HTTP 오류가 아니라 이후 조회하는 작업 결과에 기록합니다.
 
@@ -503,20 +558,20 @@ AI 예상은 단일 확정 날짜보다 기간으로 반환합니다. `ingredien
 }
 ```
 
-## 10. 인증과 개인정보
+## 11. 인증과 개인정보
 
 - AI API는 사설 네트워크 또는 서비스 간 인증을 통해서만 호출합니다.
-- PWA 업로드 주소는 짧게 만료시키고, 분석 요청에는 서버가 소유권을 확인한 객체 키만 저장합니다. 워커는 허용된 버킷·경로를 읽는 최소 권한을 사용하므로 큐 대기 중 읽기 URL이 만료되는 문제를 피합니다.
+- PWA 업로드 주소는 짧게 만료시키고, 분석 요청에는 서버가 소유권을 확인한 객체 키만 사용합니다. 분석 큐가 메모리에서 대기하는 동안에도 FastAPI 런타임은 Presigned URL이 아니라 허용된 버킷·경로를 읽는 최소 권한으로 객체에 접근합니다.
 - 영수증의 카드번호, 전화번호, 주소, 멤버십 번호는 OCR 후 즉시 마스킹합니다.
 - 로그에는 원본 이미지, 인증 토큰, 전체 OCR 문자열을 남기지 않습니다.
-- 모델 개선용 이미지는 사용자 동의 여부와 보관기간을 별도 기록합니다.
+- 모델 개선용 이미지의 수집은 동의 방식·보관기간·철회 절차와 저장소가 승인된 뒤에만 활성화합니다.
 - 모델 추적 정보는 남기되 외부 공급자의 내부 응답 전체를 그대로 저장하지 않습니다.
 
 외부 보완을 사용한 경우 `externalFallbackUsed=true`와 공급자 식별자, 모델 버전, 요청·응답 형식 버전, 처리시간, 비용 기록 ID를 추적 정보에 남깁니다. 외부 결과로 채운 필드는 `source=EXTERNAL_API`로 표시하며, 공급자의 원문 전체나 비밀 요청 식별자를 사용자 응답에 노출하지 않습니다.
 
-원본·분석용 이미지, 마스킹된 OCR 중간 결과, 분석 결과, 사용자 피드백은 목적과 보관기간이 다르므로 별도 삭제 정책을 적용합니다. 구체적인 기간은 개인정보 정책 승인 후 확정합니다. 사용자 삭제 요청이나 보관기간 만료 시 S3 객체뿐 아니라 분석 캐시와 중간 결과도 함께 삭제하고, 법적·운영상 보존이 필요한 최소 기록은 이미지·OCR 원문과 분리합니다.
+S3 원본 이미지의 보관기간과 삭제 주체는 개인정보 정책에서 별도로 확정해야 합니다. 분석 작업·OCR 중간 결과·분석 결과는 현재 프로세스 메모리에만 있으며 TTL 만료 또는 프로세스 종료 시 사라집니다. 사용자 피드백과 모델 개선용 자료는 저장소·동의·보관·삭제·철회 절차가 승인되기 전에는 영속 저장하지 않습니다.
 
-## 11. 검증 시나리오
+## 12. 검증 시나리오
 
 | 시나리오 | 기대 결과 |
 | --- | --- |
@@ -533,4 +588,7 @@ AI 예상은 단일 확정 날짜보다 기간으로 반환합니다. `ingredien
 | `excludedIngredientNames` 포함 레시피 | 추천 후보 생성 전에 제외하고 `excludedIngredientCheck=PASSED`만 반환 |
 | 소수 `quantity` 또는 `COUNT`와 중량 동시 요청 | HTTP `400 INVALID_REQUEST` |
 | `expirationDate`가 없는 추천 재고 | HTTP `400 INVALID_REQUEST` |
+| 분석 대기 또는 완료 후 FastAPI 재시작 | 기존 `analysisId`를 복구하지 못하며 백엔드는 재요청 또는 직접 입력 안내 |
+| 레시피 동기화 페이지 중 한 항목 검증 실패 | 페이지 전체를 롤백하고 cursor를 전진시키지 않음 |
+| 같은 레시피 원천 버전 재동기화 | `source + sourceRecipeId` 기준으로 중복 생성 없이 멱등 반영 |
 | 외부 AI API 장애 | 자체 OCR·분류 결과 사용 또는 직접 입력으로 전환 |
