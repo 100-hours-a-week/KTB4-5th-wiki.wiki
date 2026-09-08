@@ -1,129 +1,134 @@
 # 단계 4: 멀티스텝 AI/파이프라인 구현 검토
 
-## 1. 영수증을 읽는 것과 재고를 만드는 것은 다릅니다
+## 1. 실행 방식
 
-이 문서에서 멀티스텝 파이프라인은 **여러 처리 단계를 정해진 순서와 조건으로 연결한 흐름**을 뜻합니다.
+영수증을 읽는 것과 재고 후보를 만드는 것은 다른 작업입니다. 입력 유형을 구분하고, 문자를 읽고, 식품 후보를 고르고, 이름·측정값·날짜를 검증한 뒤 사용자에게 확인받는 순서는 유지합니다.
 
-우리 서비스는 사진에서 글자를 읽는 데서 끝나지 않습니다. 영수증과 실물을 구별하고, 상품 후보 중 식품을 고르고, 표준 이름과 용량을 연결한 뒤 사용자에게 확인받아야 합니다. 문자 인식 모델 하나에 이 책임을 모두 맡기면 할인액을 상품으로 읽거나 영수증 구매일을 소비기한으로 저장하는 오류를 막기 어렵습니다.
-
-따라서 이미지 분석을 중심으로 문자 인식·사전 검색·제한된 언어 모델·결정 규칙을 연결합니다. 음성이나 이미지 생성은 초기 출시 범위가 아니므로 별도 파이프라인을 도입하지 않습니다. 이 문서는 단계 3의 책임 경계를 실제 실행 순서로 구체화한 **설계 초안**이며, 큐 전체의 구현 완료 보고가 아닙니다.
+초기 구현은 단계별 외부 큐를 사용하지 않습니다. 단일 FastAPI 프로세스가 인메모리 `asyncio.Queue`에 분석 작업을 넣고, 소비자 코루틴 하나가 작업 하나의 전체 파이프라인을 순서대로 실행합니다. CPU 추론은 이벤트 루프를 막지 않도록 전용 실행기로 넘깁니다. 실행기 종류와 병렬도는 실측 전까지 확정하지 않습니다.
 
 ## 2. 이미지 분석 흐름
 
 ```mermaid
 flowchart TD
-    A[분석 요청과 이미지 참조] --> B[품질 확인·입력 유형 큐]
-    B --> C{영수증·실물·기타}
-    C -- 기타 또는 판독 불가 --> X[미인식·확인 필요 결과 생성]
-    C -- 영수증 --> D[영수증 큐: OCR·좌표 기반 상품행 구성]
-    D --> E[MySQL AI 보조 스키마<br/>상품·별칭·비식품 조회]
-    E -- 미확정 행 있음 --> F[Gemma 큐: 원문 식품행 선택]
-    E -- 미확정 행 없음 --> G[후보 결합·1차 결과 검증 큐]
-    F --> H[사전 확정 후보와 보완 후보 결합]
-    H --> G
-    C -- 실물 --> I[실물 큐: 바코드·문자·식품 후보]
-    I --> G
-    G --> K{자체 결과에 외부 보완이 필요한가}
-    K -- 아니오 --> L[AI Gateway 결과 저장 기능]
+    A[POST analyses] --> B[인메모리 큐 등록]
+    B --> C[소비자 코루틴]
+    C --> D[품질·입력 유형 판별]
+    D -- 기타 또는 판독 불가 --> X[미인식·확인 필요 결과]
+    D -- 영수증 --> E[OCR·좌표 기반 상품행 구성]
+    E --> F[승인된 보조 자료 조회<br/>저장 위치 미정]
+    F --> G{미확정 행이 있는가}
+    G -- 예 --> H[Gemma 원문 행 선택]
+    G -- 아니오 --> J[후보 결합·검증]
+    H --> J
+    D -- 실물 --> I[바코드·문자·식품 후보]
+    I --> J
+    J --> K{외부 보완이 필요한가}
+    K -- 아니오 --> L[인메모리 완료 결과]
     K -- 필요하지만 보완 불가 --> L
-    K -- 필요하고 보완 허용 --> J[외부 API 보완]
-    J --> R[외부 응답 원문·출처·필수값 재검증]
-    R --> L
+    K -- 허용 --> M[외부 API 1차 보완]
+    M --> N[외부 응답 재검증]
+    N --> L
     X --> L
-    L --> M[사용자 확인 후 서비스 API가 재고 저장]
+    L --> O[사용자 확인 후 백엔드가 MySQL 재고 저장]
 ```
 
-외부 API 보완은 항상 실행하지 않으며 실물 전용 경로도 아닙니다. 영수증 또는 실물의 1차 검증 결과가 부족하고 개인정보 처리 조건과 예산이 허용된 경우에만 한 건의 보완 작업을 만듭니다. 실제 유료 호출 시도 횟수는 단계 6의 재시도 정책을 따르며, 큐 중복 전달이 새 유료 호출을 만들지 않게 멱등으로 처리합니다. 허용되지 않으면 확인 가능한 값만 반환하고 나머지는 사용자에게 확인받습니다. 외부 응답도 다시 검증하므로 호출 성공이 자동 확정을 의미하지 않습니다.
+한 작업 안에서는 단계가 순서대로 실행됩니다. 이전 설계처럼 서로 다른 모델 단계가 각자 큐를 소비하며 파이프라인 병렬 실행된다고 가정하지 않습니다. 여러 요청의 동시 추론 여부는 전용 실행기의 실제 병렬도에 달려 있으며 아직 확정되지 않았습니다.
 
-한 분석 안에서는 앞 단계의 결과가 필요하므로 순서를 지킵니다. 서로 다른 사진은 입력 분류·영수증 처리·Gemma 작업자가 겹쳐 실행할 수 있습니다. 모델별 작업자 하나라는 것은 동시 추론 요청을 하나로 제한한다는 뜻이며, 라이브러리 내부 CPU 스레드 수까지 하나라는 뜻은 아닙니다. 스레드 수와 결합 메모리는 단계 7에서 검증합니다.
+## 3. 단계별 책임
 
-## 3. 모델과 실행 도구의 역할
-
-| 구성 | 담당 작업 | 선택 이유와 남은 확인 |
+| 단계 | 입력 | 출력·검증 |
 | --- | --- | --- |
-| MobileNetV3-Small | 영수증·실물·기타 구분 | 입력을 적절한 경로로 보내는 자체 학습 후보. 흐림 판정은 별도 품질 규칙과 구분하고 오분류를 검증 |
-| PP-OCRv5 모바일 검출·한국어 인식 | 문자와 좌표 추출 | 상품행 구성에 원문과 위치를 함께 사용. 식품 여부를 OCR가 결정하지 않음 |
-| MySQL AI 보조 사전 | 표준 상품·별칭·비식품 확인 | 현재 서비스 ERD와 분리해 승인하며 반복 상품에 언어 모델을 다시 호출하지 않음 |
-| Ollama `gemma4:e2b` (`5.1B`, `Q4_K_M`) | 미확정 상품행 중 식품행 선택 | 단계 2에서 비교한 CPU 후보. 배포 전 파일 해시와 실행 설정까지 고정 |
-| 실물 분석 어댑터 | 바코드·포장 문자·식품 후보 수집 | 별도 실물 식품 모델은 아직 확정하지 않음. 입력 유형 모델을 식품명 모델로 간주하지 않음 |
-| 외부 API 어댑터 | 어려운 영수증·실물의 제한된 보완 | 단계 6의 비용·권한 정책을 통과한 요청만 처리 |
-| SQS와 단계별 작업자 | 비동기 실행·재시도 | 단계 3의 큐 경계를 유지. 연동과 장애 복구는 구현·검증 대상 |
-| 결정 규칙 | 원문 일치·날짜·용량·상태 검증 | 모델이 생성한 값을 스스로 확정하지 못하도록 모델 밖에서 판단 |
+| 접수 | 검증된 S3 객체 키·해시, 요청 ID | 인메모리 작업 생성, `QUEUED` |
+| 입력 판별 | 이미지 참조 | `RECEIPT`, `PRODUCT`, `OTHER`, 화질 사유 |
+| 영수증 분석 | OCR 문자와 좌표 | 민감정보를 제거한 상품행 후보 |
+| 보조 자료 보강 | 상품행·바코드 | 승인된 별칭·비식품·카테고리 근거. 저장 위치와 물리 스키마는 미정 |
+| Gemma 보완 | 미확정 원문 행 | 허용된 행 ID만 선택. 새 상품명 생성 금지 |
+| 실물 분석 | 제품 이미지 | 바코드·포장 문자·식품 후보 |
+| 공통 검증 | 자체 분석 후보 | ERD 카테고리, `COUNT/WEIGHT`, 날짜, 출처와 상태 |
+| 외부 보완 | 자체 결과가 부족한 승인 요청 | 응답 원문·출처·필수값 재검증 |
+| 완료 | 검증 결과 | 인메모리 `COMPLETED` 또는 `FAILED` 결과 |
 
+어떤 AI 상태도 사용자 확인 전에 백엔드 MySQL의 `ingredients`에 저장하지 않습니다. `expiration.date`가 비어 있는 분석 후보도 반환할 수 있지만, 백엔드는 `expiration_date NOT NULL` 조건 때문에 사용자가 날짜를 정하기 전에는 재고를 생성하지 않습니다.
 
-## 4. 단계 간 계약과 결과 결합
+## 4. 인메모리 작업 계약
 
-메시지는 단계 3의 `analysisId`, `requestId`, `schemaVersion`, `pipelineVersion`, `stage`, `attempt`를 유지합니다. 이미지·OCR 전체를 큐에 반복해서 넣지 않고 접근이 제한된 결과 참조를 전달합니다.
+작업 객체는 최소한 `analysisId`, `requestId`, `schemaVersion`, `pipelineVersion`, 현재 `stage`, 상태, 생성 시각, 이미지 참조와 단계 결과를 가집니다. 전체 OCR 원문과 이미지 바이트를 일반 로그나 큐 항목에 복제하지 않습니다.
 
-| 경계 | 전달하는 핵심 정보 | 검증 조건 |
-| --- | --- | --- |
-| 입력 분류 → 분석 | 유형, 품질 사유, 이미지 참조 | 허용 유형인지 확인하고 판독 불가 입력은 중단 |
-| 영수증 → Gemma | 민감정보를 제거한 OCR 문서 참조, 미확정 행 ID, 사전 확정 후보 참조 | 상품명·가격·수량의 배치 문맥은 제공하되 개인정보 원문은 제거하고 선택 대상은 미확정 행으로 제한 |
-| Gemma → 검증 | 선택한 행 ID, 원문, 보완 사유 | 존재하지 않는 행과 원문 불일치는 거절 |
-| 실물 → 검증 | 상품 후보, 바코드, 문자 근거, 날짜·용량 후보 | 출처 없는 상품·수량·날짜를 확정값으로 취급하지 않음 |
-| 검증 → 결과 저장 | 공통 응답, 항목별 상태·출처, 완료 단계 목록 | 필요한 모든 단계가 완료되거나 명시적으로 실패 처리됐는지 확인 |
+동일 프로세스 안에서는 `requestId`와 요청 내용 해시로 중복 접수를 막습니다. 소비자 하나가 작업을 한 번 꺼내 전체 단계를 실행하므로 메시지 가시성 시간, lease, 단계별 claim, 실패 대기열은 없습니다. 제한된 모델 재시도와 외부 API 재시도는 현재 작업의 함수 호출 안에서만 수행합니다.
 
-사전으로 확정한 일부 행이 있다고 분석 전체를 먼저 완료하지 않습니다. 미확정 행이 있으면 Gemma 결과 또는 명시적인 실패 결과를 기다린 뒤 두 후보 집합을 결합합니다. 상태는 단계 1의 우선순위(`UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED`)에 따라 항목별로 판단합니다. 식품 일부를 읽지 못했다고 읽힌 모든 항목을 버리지 않으며, 어떤 상태도 사용자 확인 전에 재고 저장을 허용하지 않습니다.
+프로세스가 종료되면 작업과 결과는 복구되지 않습니다. 재시작 후 같은 `analysisId`를 조회하면 `ANALYSIS_NOT_FOUND`가 될 수 있습니다. 정상 종료에서도 정해진 유예시간 안에 끝나지 않은 작업은 유실될 수 있으며, 유예시간은 실측 후 확정합니다.
 
 ## 5. 실행 의사코드
 
-아래는 책임과 흐름을 설명하는 의사코드이며 실행 가능한 구현이나 테스트 결과가 아닙니다.
+아래 코드는 책임을 설명하는 의사코드이며 실행 완료를 주장하지 않습니다.
 
 ```python
-def analyze_receipt(task, text_extractor, sensitive_data_redactor, catalog):
-    document = text_extractor.extract(task.object_key)
-    safe_document = sensitive_data_redactor.redact(document)
-    rows = build_rows_preserving_context(safe_document)
-    resolved, unresolved = catalog.resolve(rows)
-    save_stage_result(task, safe_document, resolved)
+analysis_queue = asyncio.Queue()
+analysis_store = InMemoryAnalysisStore()
+
+async def create_analysis(request):
+    task = analysis_store.create_or_get(request)
+    if task.is_new:
+        await analysis_queue.put(task.analysis_id)
+    return task.accepted_response()
+
+async def consume_analyses(pipeline, executor):
+    while True:
+        analysis_id = await analysis_queue.get()
+        try:
+            analysis_store.mark_processing(analysis_id)
+            result = await pipeline.run(analysis_id, executor)
+            analysis_store.complete(analysis_id, result)
+        except ExpectedAnalysisError as error:
+            analysis_store.fail(analysis_id, error.public_code)
+        finally:
+            analysis_queue.task_done()
+
+async def run_receipt_path(task, executor, catalog, classifier):
+    document = await executor.extract_text(task.object_key)
+    safe_document = redact_sensitive_data(document)
+    resolved, unresolved = catalog.resolve(build_rows(safe_document))
     if unresolved:
-        enqueue_gemma(task, safe_document.ref, unresolved.ids, resolved.ref)
-    else:
-        enqueue_validation(task, resolved.ref)
-
-def supplement_food_rows(task, classifier):
-    result = classifier.select_existing_rows(
-        document_ref=task.document_ref,
-        allowed_row_ids=task.unresolved_ids,
-    )
-    checked = validate_selected_ids_and_original_text(result)
-    enqueue_validation(task, merge_with_resolved(task, checked))
-
-def finalize_analysis(task, normalizer, date_policy, status_policy, result_store):
-    candidates = load_completed_or_explicitly_failed_branches(task)
-    normalized = normalizer.normalize(candidates)
-    dated = date_policy.evaluate(normalized)
-    response = status_policy.evaluate(dated)
-    result_store.complete_once(task.analysis_id, response)
+        supplemented = await executor.select_food_rows(classifier, safe_document, unresolved)
+        resolved = merge_and_validate_original_rows(resolved, supplemented)
+    return validate_and_format(resolved)
 ```
 
-Gemma 입력은 지시문과 민감정보를 제거한 OCR 데이터를 분리합니다. 지시문은 “허용된 행 ID에서 식품만 선택하고 새 상품명을 만들지 말 것”으로 고정합니다. 영수증 안의 문장은 신뢰할 수 없는 데이터이며 실행 명령이나 외부 도구 호출 지시로 해석하지 않습니다.
+`executor`가 실제로 스레드·프로세스 중 무엇을 사용하는지는 모델 라이브러리 검증 뒤 정합니다. `asyncio.Queue`를 별도 프로세스가 직접 공유한다고 표현하지 않습니다.
 
-큐 메시지 수신만으로 중복 실행이 방지되지는 않습니다. 작업자는 원자적인 단계 점유와 완료 기록을 확인하고, 중간 결과 저장과 다음 단계 발행 사이의 장애를 복구할 발행 대기 기록을 둡니다. 완료 기록 전에 프로세스가 죽으면 모델 추론이 반복될 수 있지만 최종 결과·재고가 중복 반영되지 않도록 설계합니다.
+## 6. 레시피 검색·저장·동기화 흐름
 
-SQS의 메시지는 한 번만 온다고 가정하지 않습니다. 작업자는 메시지를 받은 뒤 해당 단계의 처리시간보다 긴 가시성 시간을 확보하고, 긴 추론 중에는 작업자 생존 여부를 확인하며 가시성 시간을 연장합니다. 단계 결과와 다음 메시지 발행이 안전하게 기록된 뒤에만 현재 메시지를 삭제합니다. 제한 횟수를 넘은 메시지는 단계별 실패 대기열로 보내며 자동 삭제하지 않고 원인과 재처리 여부를 확인합니다.
+```mermaid
+flowchart TD
+    A[백엔드 MySQL 재료 조회] --> B[추천 API에 재고 스냅샷 전달]
+    B --> C[AI가 승인된 출처에서 레시피 검색]
+    C --> D[출처·형식·중복 검증]
+    D --> E[(AI PostgreSQL 레시피 원본)]
+    E --> F[추천 순위와 레시피 스냅샷 반환]
+    E --> G[변경 레시피 동기화 API]
+    G --> H[백엔드 주기 작업]
+    H --> I[(백엔드 MySQL 레시피 사본)]
+```
 
-## 6. 병목과 검증 계획
+재료 데이터 흐름은 백엔드에서 AI로만 향합니다. AI는 전달받은 재고를 검색 입력으로 사용하며 백엔드 재료를 수정하지 않습니다. 레시피 데이터 흐름은 AI PostgreSQL에서 백엔드 MySQL로만 향합니다. 백엔드는 동기화된 레시피 사본을 임의 편집하지 않습니다.
 
-| 예상 병목·실패 | 대응 설계 | 완료를 판단할 증거 |
-| --- | --- | --- |
-| 긴 영수증에서 상품 누락 | 전체 문맥 유지, 좌표·가격·수량 관계 개선 | 별도 영수증의 식품행 재현율·오선택 수 |
-| Gemma 작업 대기 | 사전 우선 처리, 보완 요청만 큐 투입 | 보완 비율, 큐 대기시간, 모델 실행시간 |
-| 실험 모델 재현 불가 | 태그뿐 아니라 모델 파일 해시·실행 도구·프롬프트·생성 설정 기록 | 같은 OCR 입력에서 선택 행과 성능이 재현되는지 확인 |
-| 실물과 영수증의 OCR 자원 중복 | OCR 공유 방식 또는 별도 상주 비용을 구현 전에 결정 | 동시에 상주한 모델 목록·최대 메모리. 결정 전 단일 OCR 사본이라고 주장하지 않음 |
-| 재시도로 결과 중복 | 단계 점유·완료 기록·최종 저장 멱등성 | 저장 전후 강제 종료 후 결과가 한 번만 반영되는 테스트 |
-| 혼합 영수증 조기 완료 | 사전 후보와 보완 후보의 완료 조건 관리 | 식품·비식품·미확정 행 혼합 테스트 |
+AI PostgreSQL과 백엔드 MySQL의 대리키는 공유하지 않습니다. 레시피는 `source + sourceRecipeId`로 식별하고 `sourceRevision`으로 같은 버전인지 확인합니다. 추천 직후 아직 MySQL에 동기화되지 않은 레시피가 있을 수 있으므로 추천 응답은 백엔드 `recipeId`가 아니라 안정 원천 식별자와 표시용 스냅샷을 반환합니다.
 
-단계 2의 반복 실험 종합점수 83.0%는 후처리 후보의 결과이지 이 큐 구조의 처리량 측정이 아닙니다. 파이프라인 도입으로 정확도나 처리속도가 이미 개선됐다고 표현하지 않습니다. 별도 평가 자료에서 정확도를 유지하는지, 같은 요청 부하에서 대기시간과 결합 메모리가 허용되는지 확인해야 합니다.
+백엔드가 동기화 API를 커서로 읽고 자기 MySQL에 트랜잭션으로 반영합니다. AI가 백엔드 DB에 직접 쓰지 않습니다. 같은 페이지 재처리는 멱등해야 하며 원천 삭제는 물리 삭제 대신 `INACTIVE`로 전달합니다. 외부 검색 공급자, 검색 주기, 동기화 주기, AI PostgreSQL 물리 스키마는 아직 미정입니다.
 
-## 7. 도입 효과와 서비스 요구의 연결
+## 7. 검증 계획
 
-| 서비스 요구 | 여러 단계로 나눌 때 얻는 효과 |
+| 위험 | 확인할 증거 |
 | --- | --- |
-| 여러 사용자의 동시 업로드 | 사진마다 현재 단계를 큐에 보존하고 서로 다른 모델 작업자가 겹쳐 처리할 수 있음 |
-| 영수증에서 식품만 추출 | OCR, 상품행 구성, 사전, Gemma 선택, 원문 검증의 오류를 각각 구분할 수 있음 |
-| 실물·영수증을 함께 지원 | 입력 유형 이후 서로 다른 분석 경로를 사용하고 최종 응답만 통일함 |
-| 소비기한 오확정 방지 | 날짜 인식과 보관기간 예상을 분리하고 마지막 정책 단계에서 상태를 판단함 |
-| 자체 모델 발전 | 모델별 오류와 사용자 수정값을 따로 모아 필요한 부분만 학습·교체할 수 있음 |
+| CPU 추론이 API를 멈춤 | 처리 중에도 상태·준비 API가 응답하는지 |
+| 메모리 큐 과부하 | 동시·지속 유입에서 큐 길이와 메모리 상한 |
+| 재시작 작업 유실 | 이전 ID가 404가 되고 백엔드가 재시도·직접 입력을 제공하는지 |
+| 혼합 영수증 조기 완료 | 사전 확정·미확정 행을 모두 결합한 뒤 완료하는지 |
+| 외부 API 중복 과금 | 한 작업 내부 재시도 한도와 비용 기록 |
+| 재료 원본 오염 | AI 계정에 백엔드 MySQL 쓰기 권한이 없는지 |
+| 추천 직후 미동기화 | 원천 식별자와 스냅샷만으로 결과 화면이 동작하는지 |
+| 동기화 부분 반영 | 부모·재료·단계가 한 트랜잭션으로 반영되는지 |
+| 동기화 중복 | 같은 cursor 페이지를 반복해도 중복 행이 없는지 |
+| 레시피 이용조건 위반 | 공급자별 저장·재배포 허용 범위를 승인 전에 확인하는지 |
 
-대신 큐, 중간 결과, 중복 처리 방지와 장애 복구가 추가되므로 단일 모델 호출보다 구현이 복잡합니다. 이 복잡성은 입력 분류부터 사용자 확인까지 여러 책임이 실제로 존재하기 때문에 감수하는 것이며, 음성·이미지 생성처럼 서비스에 없는 단계를 억지로 추가하지 않습니다.
+별도 평가와 실제 EC2 부하 측정은 추후에 구현 단계에 진행합니다.
