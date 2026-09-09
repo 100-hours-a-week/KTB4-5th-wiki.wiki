@@ -2,7 +2,7 @@
 
 ## 1. 운영 전제
 
-초기 AI 분석 런타임은 SQS나 데이터베이스 작업 큐를 사용하지 않습니다. 단일 FastAPI 인스턴스가 `asyncio.Queue` 하나와 작업 상태·결과를 담는 인메모리 저장소를 소유합니다. 소비자 코루틴 하나가 작업을 꺼내 파이프라인을 실행하며 CPU 추론은 이벤트 루프를 막지 않는 전용 실행기에서 수행합니다.
+단일 FastAPI 인스턴스가 `asyncio.Queue` 하나와 작업 상태·결과를 담는 인메모리 저장소를 소유합니다. 소비자 코루틴 하나가 작업을 꺼내 파이프라인을 실행하며 CPU 추론은 이벤트 루프를 막지 않는 전용 실행기에서 수행합니다.
 
 이 선택은 단순성과 비용을 우선한 MVP 결정입니다. 프로세스 재시작·배포·비정상 종료·EC2 중지 시 대기 중, 처리 중, 완료 후 조회 대기 중인 작업과 결과가 모두 사라집니다. 영속 복구, 다중 인스턴스, 무중단 배포를 제공한다고 표현하지 않습니다.
 
@@ -23,7 +23,11 @@ flowchart TD
     A --> PG[(AI PostgreSQL<br/>레시피 원본)]
     B -->|커서 기반 동기화 조회| A
     B --> MY[(백엔드 MySQL<br/>재료 원본·레시피 사본)]
-    A --> O[지표·구조화 로그]
+    A --> OT[OpenTelemetry·OpenInference 계측]
+    OT --> PX[Phoenix OSS<br/>요청·LLM trace]
+    A --> PR[Prometheus<br/>집계 지표]
+    E --> PR
+    PR --> GR[Grafana OSS<br/>대시보드·알림]
 ```
 
 FastAPI의 Uvicorn worker는 하나만 실행합니다. 여러 worker를 띄우면 각 프로세스가 서로 다른 큐와 상태 저장소를 갖기 때문입니다. 모델 작업을 FastAPI 이벤트 루프에서 직접 실행하지 않습니다. Docker 종료 신호를 받으면 신규 분석 접수를 중단하고 정해진 유예시간 동안 진행 작업을 기다립니다. 유예시간과 완료 결과 TTL·최대 보관 건수는 메모리·처리시간 측정 전까지 미정입니다.
@@ -42,16 +46,82 @@ FastAPI의 Uvicorn worker는 하나만 실행합니다. 여러 worker를 띄우�
 
 사용자·냉장고·재료의 원본은 백엔드 MySQL이 소유합니다. 백엔드는 권한을 확인한 현재 재고 스냅샷을 추천 요청에 넣고, AI는 이를 사용자 재고 원본으로 저장하거나 수정하지 않습니다.
 
-레시피 원본은 AI PostgreSQL이 소유합니다. AI는 전달받은 재료로 승인된 출처를 검색하고 검증·정규화한 레시피를 PostgreSQL에 저장합니다. 외부 레시피 공급자, 검색 API, 이용 조건과 AI PostgreSQL 물리 스키마는 아직 미정입니다.
+레시피 원본은 AI PostgreSQL이 소유합니다. AI는 전달받은 재료로 식품안전나라를 우선 조회하고 TheMealDB로 해외 후보를 보강하며, 후보가 부족할 때만 Tavily를 사용합니다. 검증·정규화하고 저장이 허용된 레시피만 PostgreSQL에 저장합니다. AI PostgreSQL 물리 스키마와 공급자별 최종 이용 조건은 아직 미정입니다.
 
 백엔드의 주기 작업은 FastAPI 동기화 API에서 변경분을 커서로 가져와 자신의 MySQL `recipes`, `recipe_ingredients`, `recipe_steps`를 트랜잭션으로 갱신합니다. AI 서버에 백엔드 MySQL 쓰기 권한을 주지 않습니다. 실제 동기화 주기, 한 페이지 크기, 최초 전체 동기화 절차와 인증 방식은 백엔드·AI 팀 합의가 필요합니다.
 
-## 5. 관측할 지표
+## 5. Ollama 토큰과 처리속도 측정
+
+현재 토큰 지표의 대상은 로컬 Ollama `gemma4:e2b` 호출입니다. OCR, 이미지 분류, 식품안전나라, TheMealDB와 Tavily 호출은 토큰 기반 모델 호출이 아니므로 같은 토큰 지표에 합산하지 않습니다.
+
+Ollama API의 완료 응답은 다음 값을 나노초 단위 시간과 함께 제공합니다.
+
+| Ollama 응답 필드 | 의미 | 기록할 지표 |
+| --- | --- | --- |
+| `prompt_eval_count` | 입력 프롬프트 토큰 수 | `llm_prompt_tokens_total` |
+| `prompt_eval_duration` | 입력 프롬프트 처리시간 | `llm_prompt_duration_seconds` |
+| `eval_count` | 생성한 출력 토큰 수 | `llm_completion_tokens_total` |
+| `eval_duration` | 출력 토큰 생성시간 | `llm_generation_duration_seconds` |
+| `load_duration` | 모델 적재시간 | `llm_model_load_duration_seconds` |
+| `total_duration` | Ollama 내부 전체 처리시간 | `llm_request_duration_seconds` |
+
+공식 근거: <https://docs.ollama.com/api/usage>
+
+처리량은 누적값을 평균내지 않고 호출별로 계산한 뒤 histogram으로 집계합니다.
+
+```text
+prompt_tokens_per_second = prompt_eval_count / (prompt_eval_duration / 1_000_000_000)
+generation_tokens_per_second = eval_count / (eval_duration / 1_000_000_000)
+total_tokens = prompt_eval_count + eval_count
+```
+
+`prompt_eval_duration`이나 `eval_duration`이 0이면 해당 처리량을 계산하지 않습니다. 평균뿐 아니라 중앙값, 95%·99% 완료시간과 처리량 분포를 봅니다. 비스트리밍 응답의 `total_duration`만으로는 첫 토큰 도착시간을 알 수 없으므로, TTFT가 필요하면 스트리밍 모드에서 요청 시작부터 첫 응답 chunk까지 별도로 측정합니다.
+
+모델 이름, 양자화 버전, 프롬프트 버전, 입력 유형과 호출 결과를 함께 기록해야 비교가 가능합니다. 사용자 ID, 전체 OCR, 재고 목록, 원본 프롬프트와 모델 출력은 지표 label에 넣지 않습니다.
+
+### 5.1 토큰 비용 해석
+
+로컬 Ollama 모델에는 공급자가 청구하는 입력·출력 토큰 단가가 없습니다. 따라서 `토큰 수 × 외부 API 단가`를 비용으로 표시하지 않습니다. 대신 EC2 시간당 비용을 배포 시점의 실제 청구 단가로 설정하고 모델 점유시간 기준의 추정 계산비용을 별도로 표시합니다.
+
+```text
+estimated_compute_cost
+  = configured_instance_hourly_cost
+  × model_occupied_seconds / 3600
+
+estimated_cost_per_1k_generated_tokens
+  = estimated_compute_cost / eval_count × 1000
+```
+
+이 값은 한 인스턴스의 공용 CPU·메모리 비용을 한 호출에 배분한 추정치이며 실제 청구 항목이 아닙니다. 유휴시간과 여러 작업이 공유한 자원을 포함하는 월 실제 EC2 비용은 AWS 청구 내역에서 별도로 확인합니다. Tavily 크레딧과 TheMealDB 키 비용도 LLM 토큰 비용에 합치지 않고 공급자 호출 비용으로 분리합니다.
+
+## 6. 무료 관측 도구 선택
+
+| 도구 | 역할 | 선택 이유 | 운영 제약 |
+| --- | --- | --- | --- |
+| OpenTelemetry + OpenInference | FastAPI 요청, Ollama 호출, 레시피 검색을 하나의 trace로 연결 | 공개 표준이라 특정 관측 제품에 종속되지 않음 | Ollama 응답의 토큰 필드는 수동 span 속성 매핑 필요 |
+| Phoenix OSS | 요청별 단계, 프롬프트 버전, 토큰, 지연과 오류 trace 조회 | 오픈소스이며 OTLP/OpenInference를 지원하고 토큰·비용 속성을 조회 가능 | 자체 호스팅 저장공간·백업·접근 통제 필요 |
+| Prometheus | 큐, HTTP, 모델, 토큰과 시스템 지표 집계 | 오픈소스이며 시계열 지표와 alert rule에 적합 | 고유 ID를 label로 쓰면 cardinality가 폭증하므로 금지 |
+| Grafana OSS | Prometheus 대시보드와 알림 시각화 | 무료 자체 호스팅 가능 | 대시보드·알림 규칙과 사용자 접근을 직접 관리 |
+
+Phoenix 공식 문서: <https://arize.com/docs/phoenix/>, <https://arize.com/docs/phoenix/tracing/how-to-tracing/cost-tracking>
+
+Grafana·Prometheus 공식 문서: <https://grafana.com/docs/grafana/latest/fundamentals/getting-started/first-dashboards/get-started-grafana-prometheus/>
+
+Phoenix에는 한 분석 요청을 root span으로 보내고 `ocr`, `ingredient_candidate`, `ollama_classification`, `recipe_provider`, `normalization`을 자식 span으로 연결합니다. 성공 여부, 오류 코드, 모델·프롬프트·파서 버전, 토큰 수와 시간만 기본 기록합니다. 원본 이미지, 전체 OCR, 사용자 재고, API 키와 인증 헤더는 보내지 않습니다. 디버깅용 입력·출력 본문 수집은 별도 개인정보 승인을 받기 전까지 비활성화합니다.
+
+관측 도구 장애가 사용자 요청을 실패시키면 안 됩니다. trace와 metric 전송은 비동기로 처리하고 짧은 타임아웃 뒤 폐기할 수 있어야 합니다. Phoenix·Prometheus가 내려가도 분석과 레시피 추천은 계속하며 관측 누락 횟수만 로컬 운영 로그에 남깁니다.
+
+## 7. 관측할 지표
 
 | 지표 | 수집 위치 | 목적 |
 | --- | --- | --- |
 | 인메모리 큐 길이·가장 오래된 작업 대기시간 | FastAPI 런타임 | 접수 속도가 처리 속도를 넘는지 확인 |
-| 전체·단계별 실행시간 | 작업 구조화 로그 | OCR, Gemma, 외부 보완 병목 구분 |
+| 전체·단계별 실행시간 | 작업 구조화 로그 | OCR, Gemma, 레시피 공급자 호출 병목 구분 |
+| 프롬프트 입력 토큰·출력 토큰·총 토큰 | Ollama 완료 응답·Phoenix | 프롬프트 증가와 불필요한 출력 탐지 |
+| 프롬프트 처리 TPS·생성 TPS | Ollama 완료 응답·Prometheus | 모델·양자화·서버 변경 전후 처리량 비교 |
+| 모델 적재시간·TTFT·전체 LLM 시간 | Ollama·FastAPI 계측 | cold load, 첫 응답 지연, 생성 병목 구분 |
+| 프롬프트 버전별 오류·`NEEDS_REVIEW` 비율 | Phoenix·평가 집계 | 빠르지만 품질이 낮은 프롬프트 배포 방지 |
+| EC2 점유시간 추정비용·월 실제 비용 | 비용 지표·AWS 청구 내역 | 토큰당 추정 계산비용과 실제 인프라 비용 비교 |
 | 완료·실패·만료·직접 입력 전환 수 | FastAPI와 백엔드 집계 | 유실 가능성과 사용자 영향 확인 |
 | CPU·프로세스 메모리·디스크 | EC2 수집 도구 | 이벤트 루프·실행기·모델 자원 확인 |
 | 인메모리 결과 건수와 추정 사용량 | FastAPI 런타임 | TTL과 최대 보관 건수 결정 |
@@ -60,15 +130,22 @@ FastAPI의 Uvicorn worker는 하나만 실행합니다. 여러 worker를 띄우�
 | 동기화 지연·페이지 실패·revision 충돌 | AI API와 백엔드 동기화 작업 | PostgreSQL 원본과 MySQL 사본의 차이 확인 |
 | 외부 호출·예약 비용·확정 비용 | 비용 관리 모듈 | 승인된 월 차단선 준수 |
 
-구체적인 경고 임계값은 부하 측정 전에는 정하지 않습니다. 로그에는 원본 영수증, 인증정보, 전체 OCR, 사용자 재고 스냅샷을 남기지 않습니다.
+Prometheus label은 `model`, `model_version`, `prompt_version`, `stage`, `status`, `error_code`처럼 값의 종류가 제한된 항목만 허용합니다. `analysisId`, `requestId`, 사용자 ID, 재료명과 원문을 label로 넣지 않습니다. 개별 요청 연결은 Phoenix의 trace ID를 사용합니다.
 
-## 6. 부하·장애·동기화 검증
+구체적인 경고 임계값은 부하 측정 전에는 정하지 않습니다. 초기 대시보드는 큐 대기시간, 전체 분석시간, Ollama 입력·출력 토큰, prompt TPS, generation TPS, 모델 적재시간, 오류율, 프로세스 메모리와 외부 API 호출량을 함께 표시합니다. 로그에는 원본 영수증, 인증정보, 전체 OCR, 사용자 재고 스냅샷을 남기지 않습니다.
+
+## 8. 부하·장애·동기화 검증
 
 | 시험 | 확인할 내용 |
 | --- | --- |
 | 동시 분석 1·3·5·10건 | 큐 증가, API 응답성, 처리시간, 최대 메모리, 작업 누락 |
 | 지속 유입 | 유입 중단 후 큐가 회복되는지와 접수 제한 필요성 |
 | CPU 작업 실행 | 상태 조회가 이벤트 루프 차단 없이 응답하는지 |
+| 고정 프롬프트 반복 | 입력·출력 토큰과 TPS 계산이 Ollama 원본 응답과 일치하는지 |
+| 프롬프트 버전 비교 | 같은 고정 평가 입력에서 토큰 수·지연·정확도를 함께 비교하는지 |
+| 모델 cold/warm 실행 | `load_duration`, TTFT, 전체시간 차이를 분리하는지 |
+| 관측 도구 장애 | Phoenix·Prometheus 중단이 분석 요청을 실패시키지 않는지 |
+| 고 cardinality 방지 | Prometheus label에 요청·사용자·원문 값이 들어가지 않는지 |
 | 정상 종료 | 신규 접수 차단과 진행 작업의 유예시간 내 완료 여부 |
 | 강제 종료·재시작 | 작업이 복구되지 않고 이전 ID 조회가 404가 되는 명시적 제약 확인 |
 | 결과 TTL·최대 건수 | 제거 이후 404, 메모리 상한, 최근 작업 보존 순서 |
@@ -79,12 +156,14 @@ FastAPI의 Uvicorn worker는 하나만 실행합니다. 여러 worker를 띄우�
 
 현재 문서에는 위 구조의 실제 EC2 부하 결과나 동기화 시험 결과가 없습니다. 단계 2의 기존 로컬 실험은 모델 품질·시간의 참고값이며 이 인메모리 런타임의 운영 성능 증거가 아닙니다.
 
-## 7. 확장 경계
+## 9. 확장 경계
 
-초기 구조는 단일 인스턴스·단일 Uvicorn worker만 지원합니다. 다음 요구가 생기면 인메모리 큐를 유지한 채 작업 저장·분산 실행 구조를 다시 설계합니다.
+초기 구조는 단일 인스턴스·단일 Uvicorn worker만 지원합니다. 다음 요구가 생기면 인메모리 큐를 유지한 채 해결됐다고 주장하지 않고 작업 저장·분산 실행 구조를 다시 설계합니다.
 
 - 재시작 후에도 작업을 복구해야 함
 - 무중단 배포가 필요함
 - AI 인스턴스를 여러 대 운영해야 함
 - 한 인스턴스의 처리량보다 지속 유입이 많음
 - 완료 결과를 장기간 조회해야 함
+
+이때 사용할 제품이나 저장소는 현재 결정하지 않습니다. SQS, Redis, 데이터베이스 작업 테이블 중 하나를 미리 확정하지 않고 요구사항과 측정 결과로 다시 선택합니다.
