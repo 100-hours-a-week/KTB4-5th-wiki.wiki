@@ -22,14 +22,10 @@ flowchart TD
     H --> J
     D -- 실물 --> I[바코드·문자·식품 후보]
     I --> J
-    J --> K{외부 보완이 필요한가}
-    K -- 아니오 --> L[인메모리 완료 결과]
-    K -- 필요하지만 보완 불가 --> L
-    K -- 허용 --> M[외부 API 1차 보완]
-    M --> N[외부 응답 재검증]
-    N --> L
+    J --> L[인메모리 완료 결과]
     X --> L
-    L --> O[사용자 확인 후 백엔드가 MySQL 재고 저장]
+    L --> CB[AI가 백엔드 고정 주소로<br/>완료 결과 콜백]
+    CB --> O[사용자 확인 후 백엔드가 MySQL 재고 저장]
 ```
 
 한 작업 안에서는 단계가 순서대로 실행됩니다. 이전 설계처럼 서로 다른 모델 단계가 각자 큐를 소비하며 파이프라인 병렬 실행된다고 가정하지 않습니다. 여러 요청의 동시 추론 여부는 전용 실행기의 실제 병렬도에 달려 있으며 아직 확정되지 않았습니다.
@@ -45,7 +41,6 @@ flowchart TD
 | Gemma 보완 | 미확정 원문 행 | 허용된 행 ID만 선택. 새 상품명 생성 금지 |
 | 실물 분석 | 제품 이미지 | 바코드·포장 문자·식품 후보 |
 | 공통 검증 | 자체 분석 후보 | ERD 카테고리, `COUNT/WEIGHT`, 날짜, 출처와 상태 |
-| 외부 보완 | 자체 결과가 부족한 승인 요청 | 응답 원문·출처·필수값 재검증 |
 | 완료 | 검증 결과 | 인메모리 `COMPLETED` 또는 `FAILED` 결과 |
 
 어떤 AI 상태도 사용자 확인 전에 백엔드 MySQL의 `ingredients`에 저장하지 않습니다. `expiration.date`가 비어 있는 분석 후보도 반환할 수 있지만, 백엔드는 `expiration_date NOT NULL` 조건 때문에 사용자가 날짜를 정하기 전에는 재고를 생성하지 않습니다.
@@ -54,22 +49,28 @@ flowchart TD
 
 작업 객체는 최소한 `analysisId`, `requestId`, `schemaVersion`, `pipelineVersion`, 현재 `stage`, 상태, 생성 시각, 이미지 참조와 단계 결과를 가집니다. 전체 OCR 원문과 이미지 바이트를 일반 로그나 큐 항목에 복제하지 않습니다.
 
-동일 프로세스 안에서는 `requestId`와 요청 내용 해시로 중복 접수를 막습니다. 소비자 하나가 작업을 한 번 꺼내 전체 단계를 실행하므로 메시지 가시성 시간, lease, 단계별 claim, 실패 대기열은 없습니다. 제한된 모델 재시도와 외부 API 재시도는 현재 작업의 함수 호출 안에서만 수행합니다.
+동일 프로세스 안에서는 `requestId`와 요청 내용 해시로 중복 접수를 막습니다. 소비자 하나가 작업을 한 번 꺼내 전체 단계를 실행하므로 메시지 가시성 시간, lease, 단계별 claim, 실패 대기열은 없습니다. 제한된 자체 모델 재시도는 현재 작업의 함수 호출 안에서만 수행합니다.
 
 프로세스가 종료되면 작업과 결과는 복구되지 않습니다. 재시작 후 같은 `analysisId`를 조회하면 `ANALYSIS_NOT_FOUND`가 될 수 있습니다. 정상 종료에서도 정해진 유예시간 안에 끝나지 않은 작업은 유실될 수 있으며, 유예시간은 실측 후 확정합니다.
+
+분석 완료 후 AI는 환경설정에 등록된 백엔드 내부 `POST /internal/v1/ai-analysis-results`로 결과를 전달합니다. 임의 `callbackUrl`은 받지 않습니다. 백엔드는 `analysisId`를 기준으로 콜백을 멱등 처리하고, `GET /ai/v1/analyses/{analysisId}`는 정상 폴링이 아니라 콜백 누락 확인용으로만 사용합니다. 콜백 재시도 기록도 메모리에 있으므로 프로세스 재시작 이후 전달을 보장하지 않습니다.
 
 ## 5. 실행 의사코드
 
 아래 코드는 책임을 설명하는 의사코드이며 실행 완료를 주장하지 않습니다.
 
 ```python
-analysis_queue = asyncio.Queue()
+analysis_queue = asyncio.Queue(maxsize=settings.analysis_queue_maxsize)
 analysis_store = InMemoryAnalysisStore()
 
 async def create_analysis(request):
     task = analysis_store.create_or_get(request)
     if task.is_new:
-        await analysis_queue.put(task.analysis_id)
+        try:
+            analysis_queue.put_nowait(task.analysis_id)
+        except asyncio.QueueFull:
+            analysis_store.remove(task.analysis_id)
+            raise AnalysisQueueFull()
     return task.accepted_response()
 
 async def consume_analyses(pipeline, executor):
@@ -79,6 +80,7 @@ async def consume_analyses(pipeline, executor):
             analysis_store.mark_processing(analysis_id)
             result = await pipeline.run(analysis_id, executor)
             analysis_store.complete(analysis_id, result)
+            await callback_delivery.try_send(analysis_id, result)  # 콜백 오류를 분석 실패로 바꾸지 않음
         except ExpectedAnalysisError as error:
             analysis_store.fail(analysis_id, error.public_code)
         finally:
@@ -96,16 +98,33 @@ async def run_receipt_path(task, executor, catalog, classifier):
 
 `executor`가 실제로 스레드·프로세스 중 무엇을 사용하는지는 모델 라이브러리 검증 뒤 정합니다. `asyncio.Queue`를 별도 프로세스가 직접 공유한다고 표현하지 않습니다.
 
+`analysis_queue_maxsize`의 숫자는 부하 시험 후 정하되 무제한 큐는 허용하지 않습니다. 큐가 가득 차면 접수를 기다리게 두지 않고 `AI_QUEUE_FULL`로 거절하여 백엔드가 잠시 후 재시도하거나 직접 입력을 안내하게 합니다. `callback_delivery.try_send`는 콜백 실패를 내부 전달 상태로 기록하고 제한적으로 재시도하지만, 이미 완료된 분석을 `FAILED`로 되돌리지 않습니다.
+
 ## 6. 레시피 검색·저장·동기화 흐름
 
 ```mermaid
 flowchart TD
     A[백엔드 MySQL 재료 조회] --> B[추천 API에 재고 스냅샷 전달]
-    B --> C[AI가 승인된 출처에서 레시피 검색]
-    C --> D[출처·형식·중복 검증]
-    D --> E[(AI PostgreSQL 레시피 원본)]
-    E --> F[추천 순위와 레시피 스냅샷 반환]
-    E --> G[변경 레시피 동기화 API]
+    B --> C[원본 구성 보존·재료명 정규화]
+    C --> D{추천 캐시 hit?}
+    D -- 예 --> F[추천 결과 반환]
+    D -- 아니오 --> E{AI PostgreSQL에<br/>사용 가능한 레시피가 있는가}
+    E -- 예 --> R[레시피 추출·필터·순위]
+    E -- 아니오 --> FS[식품안전나라 검색]
+    FS --> FM{후보 있음?}
+    FM -- 없음 --> TM[TheMealDB 검색]
+    TM --> TMM{후보 있음?}
+    TMM -- 없음 --> TV[Tavily 최종 검색]
+    FM -- 있음 --> V[출처·형식·중복 검증]
+    TMM -- 있음 --> V
+    TV --> TVQ{저장·재사용 가능한 후보?}
+    TVQ -- 있음 --> V
+    TVQ -- 없음 --> Z[빈 추천 결과 반환]
+    V --> PG[(AI PostgreSQL 레시피 원본)]
+    PG --> R
+    R --> CS[인메모리 추천 캐시 저장]
+    CS --> F
+    PG --> G[변경 레시피 동기화 API]
     G --> H[백엔드 주기 작업]
     H --> I[(백엔드 MySQL 레시피 사본)]
 ```
@@ -114,7 +133,7 @@ flowchart TD
 
 AI PostgreSQL과 백엔드 MySQL의 대리키는 공유하지 않습니다. 레시피는 `source + sourceRecipeId`로 식별하고 `sourceRevision`으로 같은 버전인지 확인합니다. 추천 직후 아직 MySQL에 동기화되지 않은 레시피가 있을 수 있으므로 추천 응답은 백엔드 `recipeId`가 아니라 안정 원천 식별자와 표시용 스냅샷을 반환합니다.
 
-백엔드가 동기화 API를 커서로 읽고 자기 MySQL에 트랜잭션으로 반영합니다. AI가 백엔드 DB에 직접 쓰지 않습니다. 같은 페이지 재처리는 멱등해야 하며 원천 삭제는 물리 삭제 대신 `INACTIVE`로 전달합니다. 외부 검색 공급자, 검색 주기, 동기화 주기, AI PostgreSQL 물리 스키마는 아직 미정입니다.
+백엔드가 동기화 API를 커서로 읽고 자기 MySQL에 트랜잭션으로 반영합니다. AI가 백엔드 DB에 직접 쓰지 않습니다. 같은 페이지 재처리는 멱등해야 하며 원천 삭제는 물리 삭제 대신 `INACTIVE`로 전달합니다. 검색 공급자는 식품안전나라, TheMealDB, Tavily 순서이며 Tavily는 앞선 두 API에 후보가 없을 때만 호출합니다. 검색 주기, 동기화 주기와 AI PostgreSQL 물리 스키마는 아직 미정입니다.
 
 ## 7. 검증 계획
 
@@ -124,11 +143,13 @@ AI PostgreSQL과 백엔드 MySQL의 대리키는 공유하지 않습니다. 레�
 | 메모리 큐 과부하 | 동시·지속 유입에서 큐 길이와 메모리 상한 |
 | 재시작 작업 유실 | 이전 ID가 404가 되고 백엔드가 재시도·직접 입력을 제공하는지 |
 | 혼합 영수증 조기 완료 | 사전 확정·미확정 행을 모두 결합한 뒤 완료하는지 |
-| 외부 API 중복 과금 | 한 작업 내부 재시도 한도와 비용 기록 |
+| 공급자 fallback 순서 | 캐시와 AI PostgreSQL miss 뒤 식품안전나라·TheMealDB·Tavily 순서로 호출되는지 |
+| 완료 콜백 중복 | 같은 `analysisId` 결과를 여러 번 받아도 백엔드 상태가 중복 변경되지 않는지 |
+| 완료 콜백 실패 | 제한된 재시도 뒤에도 GET 확인 경로가 동작하고 재시작 이후 전달을 거짓 보장하지 않는지 |
 | 재료 원본 오염 | AI 계정에 백엔드 MySQL 쓰기 권한이 없는지 |
 | 추천 직후 미동기화 | 원천 식별자와 스냅샷만으로 결과 화면이 동작하는지 |
 | 동기화 부분 반영 | 부모·재료·단계가 한 트랜잭션으로 반영되는지 |
 | 동기화 중복 | 같은 cursor 페이지를 반복해도 중복 행이 없는지 |
 | 레시피 이용조건 위반 | 공급자별 저장·재배포 허용 범위를 승인 전에 확인하는지 |
 
-별도 평가와 실제 EC2 부하 측정은 추후에 구현 단계에 진행합니다.
+인메모리 큐 도입이 정확도나 처리속도를 개선했다고 주장하지 않습니다. 별도 평가와 실제 EC2 부하 측정이 필요합니다.
