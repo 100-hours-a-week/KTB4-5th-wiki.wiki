@@ -30,24 +30,36 @@ API 기능·요금·약관은 바뀔 수 있으므로 배포 전 다시 확인�
 FastAPI 애플리케이션이 도메인 포트인 `RecipeSourcePort`만 호출하고, 공급자별 REST 어댑터가 인증·속도 제한·재시도·응답 변환을 담당합니다. 오케스트레이터에는 API 키, 공급자 URL, 공급자 응답 객체가 노출되지 않습니다.
 
 ```mermaid
-flowchart LR
-    B[백엔드 서비스] -->|내부 HTTPS REST<br/>재고 스냅샷| A[FastAPI 추천 API]
+flowchart TD
+    B[백엔드 서비스] -->|내부 HTTPS REST<br/>확정 재고 스냅샷| A[FastAPI 추천 API]
     A --> O[Recipe Search Orchestrator]
-    O --> P[RecipeSourcePort]
+    O --> C{인메모리 추천 캐시 hit?}
+    C -- 예 --> R[추천 결과 반환]
+    C -- 아니오 --> PG{AI PostgreSQL에<br/>사용 가능한 레시피가 있는가}
+    PG -- 예 --> N[레시피 추출·필터·순위]
+    PG -- 아니오 --> P[RecipeSourcePort]
     P --> F[FoodSafetyKoreaAdapter]
-    P --> M[TheMealDBAdapter]
-    P --> T[TavilyAdapter]
     F -->|HTTPS REST·API key| FA[식품안전나라]
+    FA --> FQ{사용 가능한 후보?}
+    FQ -- 없음 --> M[TheMealDBAdapter]
     M -->|HTTPS REST·supporter key| MA[TheMealDB]
+    MA --> MQ{사용 가능한 후보?}
+    MQ -- 없음 --> T[TavilyAdapter]
     T -->|HTTPS REST·Bearer key| TA[Tavily]
-    F --> N[공통 정규화·검증]
-    M --> N
-    T --> N
-    N --> PG[(AI PostgreSQL<br/>승인된 레시피 원본)]
-    PG --> O
+    TA --> TQ{저장·재사용 가능한 후보?}
+    FQ -- 있음 --> V[공통 정규화·검증]
+    MQ -- 있음 --> V
+    TQ -- 있음 --> V
+    TQ -- 없음 --> Z[빈 추천 결과 반환]
+    V --> S[(AI PostgreSQL<br/>승인된 레시피 원본 저장)]
+    S --> N
+    N --> CS[인메모리 추천 캐시 저장]
+    CS --> R
     A -->|커서 기반 변경 REST| B
     B --> MY[(백엔드 MySQL<br/>레시피 사본)]
 ```
+
+`RecipeSourcePort`는 모든 공급자를 동시에 호출하는 인터페이스가 아닙니다. 오케스트레이터가 앞 단계에서 사용 가능한 후보를 얻지 못했을 때 다음 어댑터를 호출합니다. Tavily 어댑터는 식품안전나라와 TheMealDB가 모두 후보를 제공하지 못했을 때만 실행됩니다.
 
 gRPC는 사용하지 않습니다. 공급자 자체가 REST이고 호출량이 낮은 초기 서비스에서는 별도의 IDL·프록시 운영 이점이 작습니다. 내부 백엔드와 AI 사이도 기존 HTTP API 계약을 유지합니다. 공급자 수가 크게 늘거나 LLM이 동적으로 승인 도구를 선택해야 하는 요구가 생기면 MCP를 다시 검토합니다.
 
@@ -296,5 +308,14 @@ Tavily Extract나 향후 본문 수집기를 사용할 때는 허용 도메인 �
 - **보안**: 어댑터별 최소 권한 키와 허용 호스트 목록을 사용합니다. 공급자 하나의 키가 노출돼도 다른 공급자나 데이터베이스 권한으로 확장되지 않게 분리합니다.
 - **MCP 재검토 조건**: 승인 도구가 다수로 증가하거나, 여러 AI 클라이언트가 같은 도구 카탈로그를 공유하거나, 런타임 도구 발견·권한 협상이 필요할 때 MCP 서버 도입안을 다시 작성합니다.
 
+## 14. 구현 전에 확정할 사항
 
-저장·재배포 범위를 확인하지 못한 공급자의 응답은 AI PostgreSQL에 영구 저장하지 않습니다. 검색 주기나 비용 원장처럼 다른 미정 항목은 검증된 공급자 데이터의 저장 허가 여부와 분리해서 결정합니다.
+다음 값은 근거 없이 문서에서 확정하지 않고 샘플 검증과 부하 시험 후 결정합니다.
+
+- 공급자별 검색 조합 수, timeout, retry, rate limit과 circuit breaker 임계값
+- 추천 결과 캐시 TTL·최대 건수와 후보 부족 판정 기준
+- AI PostgreSQL 물리 스키마·인덱스, 레시피 재수집 주기와 MySQL 동기화 주기
+- 공급자별 원문·이미지 저장, 가공, 서비스 표시와 재배포 허용 범위
+- 공급자 ID나 revision이 없는 경우의 안정 식별 규칙과 비활성 판정 기간
+
+저장·재배포 범위를 확인하지 못한 공급자의 응답은 AI PostgreSQL에 영구 저장하지 않습니다. 저장 허가 여부와 검색 주기·비용 원장 등 다른 운영 결정을 서로 묶어서 추정하지 않습니다.
