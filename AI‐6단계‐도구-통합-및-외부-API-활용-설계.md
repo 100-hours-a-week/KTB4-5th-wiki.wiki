@@ -21,7 +21,7 @@
 - TheMealDB API와 이용약관: <https://themealdb.com/docs_api_guide.php>, <https://themealdb.com/terms_of_use.php>
 - Tavily API와 크레딧: <https://docs.tavily.com/documentation/api-reference/introduction>, <https://docs.tavily.com/documentation/api-credits>
 
-비용과 조건 확인일은 2026-09-09입니다. API 기능·요금·약관은 바뀔 수 있으므로 배포 전 다시 확인합니다. 식품안전나라를 기본 원천, TheMealDB를 해외 보조 원천, Tavily를 후보 부족 시 fallback으로 사용하되 운영 활성화는 샘플 품질과 이용 조건 검증을 통과한 공급자부터 진행합니다.
+API 기능·요금·약관은 바뀔 수 있으므로 배포 전 다시 확인합니다. 식품안전나라를 기본 원천, TheMealDB를 해외 보조 원천, Tavily를 후보 부족 시 fallback으로 사용하되 운영 활성화는 샘플 품질과 이용 조건 검증을 통과한 공급자부터 진행합니다.
 
 ## 3. MCP 도입 여부와 대체 인터페이스
 
