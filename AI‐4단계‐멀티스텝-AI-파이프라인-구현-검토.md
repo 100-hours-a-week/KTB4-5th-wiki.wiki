@@ -53,7 +53,7 @@ flowchart TD
 
 프로세스가 종료되면 작업과 결과는 복구되지 않습니다. 재시작 후 같은 `analysisId`를 조회하면 `ANALYSIS_NOT_FOUND`가 될 수 있습니다. 정상 종료에서도 정해진 유예시간 안에 끝나지 않은 작업은 유실될 수 있으며, 유예시간은 실측 후 확정합니다.
 
-분석 완료 후 AI는 환경설정에 등록된 백엔드 내부 `POST /internal/v1/ai-analysis-results`로 결과를 전달합니다. 임의 `callbackUrl`은 받지 않습니다. 백엔드는 `analysisId`를 기준으로 콜백을 멱등 처리하고, `GET /ai/v1/analyses/{analysisId}`는 정상 폴링이 아니라 콜백 누락 확인용으로만 사용합니다. 콜백 재시도 기록도 메모리에 있으므로 프로세스 재시작 이후 전달을 보장하지 않습니다.
+분석 완료 후 AI는 환경설정에 등록된 백엔드 내부 `POST /internal/v1/ai-analysis-results`로 결과를 전달합니다. 임의 `callbackUrl`은 받지 않습니다. 백엔드는 `analysisId`를 기준으로 콜백을 멱등 처리하고 자기 사용자 요청과의 임시 매핑을 유지합니다. `GET /ai/v1/analyses/{analysisId}`는 정상 폴링이 아니라 예상 완료 제한시간이 지났는데도 콜백이 없는 작업의 제한된 확인용으로만 사용합니다. 완료 제한시간·확인 횟수와 백엔드 임시 매핑 저장 방식·TTL은 별도 확정 대상입니다. 콜백 재시도 기록도 AI 메모리에 있으므로 프로세스 재시작 이후 전달을 보장하지 않습니다.
 
 ## 5. 실행 의사코드
 
@@ -105,7 +105,7 @@ async def run_receipt_path(task, executor, catalog, classifier):
 ```mermaid
 flowchart TD
     A[백엔드 MySQL 재료 조회] --> B[추천 API에 재고 스냅샷 전달]
-    B --> C[원본 구성 보존·재료명 정규화]
+    B --> C[원본 구성 보존·재료명 정규화<br/>재고·제외 재료 fingerprint 생성]
     C --> D{추천 캐시 hit?}
     D -- 예 --> F[추천 결과 반환]
     D -- 아니오 --> E{AI PostgreSQL에<br/>사용 가능한 레시피가 있는가}
@@ -144,6 +144,7 @@ AI PostgreSQL과 백엔드 MySQL의 대리키는 공유하지 않습니다. 레�
 | 재시작 작업 유실 | 이전 ID가 404가 되고 백엔드가 재시도·직접 입력을 제공하는지 |
 | 혼합 영수증 조기 완료 | 사전 확정·미확정 행을 모두 결합한 뒤 완료하는지 |
 | 공급자 fallback 순서 | 캐시와 AI PostgreSQL miss 뒤 식품안전나라·TheMealDB·Tavily 순서로 호출되는지 |
+| 제외 재료 변경 중 캐시 | `exclusion_fingerprint`가 달라져 이전 추천 결과를 재사용하지 않는지 |
 | 완료 콜백 중복 | 같은 `analysisId` 결과를 여러 번 받아도 백엔드 상태가 중복 변경되지 않는지 |
 | 완료 콜백 실패 | 제한된 재시도 뒤에도 GET 확인 경로가 동작하고 재시작 이후 전달을 거짓 보장하지 않는지 |
 | 재료 원본 오염 | AI 계정에 백엔드 MySQL 쓰기 권한이 없는지 |
