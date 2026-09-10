@@ -87,7 +87,7 @@ AI PostgreSQL의 물리 테이블과 인덱스는 아직 확정하지 않았습�
 
 AI는 전달받은 `ingredients.name`과 AI PostgreSQL 레시피 재료명을 정규화해 후보를 찾습니다. 백엔드 ERD에는 표준 식재료 FK가 없으므로 이름 매칭의 한계와 정규화 버전을 기록합니다. `excludedIngredientNames`는 순위를 매기기 전에 제외하지만 빈 목록을 알레르기 없음으로 해석하지 않습니다. 소비기한 임박 재료 활용을 우선하고 호환되는 측정 방식일 때만 정량 충족 여부를 비교합니다.
 
-추천은 원본 재료 구성을 보존한 채 정규화 결과로 fingerprint를 만들고 캐시를 먼저 확인합니다. 캐시 miss이면 AI PostgreSQL을 조회하고, 여기에도 후보가 없을 때만 식품안전나라, TheMealDB, Tavily 순서로 검색합니다. Tavily는 앞의 두 API에 사용 가능한 후보가 없을 때만 호출합니다.
+추천은 원본 재료 구성을 보존한 채 정규화 결과로 `inventory_fingerprint`를 만들고, 정규화·중복 제거·정렬한 제외 재료로 `exclusion_fingerprint`를 만듭니다. 두 fingerprint와 추천 모드로 캐시를 먼저 확인합니다. 캐시 miss이면 AI PostgreSQL을 조회하고, 여기에도 후보가 없을 때만 식품안전나라, TheMealDB, Tavily 순서로 검색합니다. Tavily는 앞의 두 API에 사용 가능한 후보가 없을 때만 호출합니다.
 
 검색된 레시피는 출처·저장·재배포가 허용된 경우에만 AI PostgreSQL에 저장합니다. 공급자별 최종 이용 조건은 아직 확인이 필요합니다. 추천 응답은 동기화 전에도 표시할 수 있도록 안정 원천 식별자와 허용된 레시피 스냅샷을 반환합니다. 백엔드 MySQL의 `recipe_id`는 동기화 과정에서 백엔드가 부여합니다.
 
