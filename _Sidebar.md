@@ -7,7 +7,7 @@
 - [[클라우드 위키|Cloud-Wiki]]
 
 ### ⚙️BE
-1. [ERD 설계](https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/ERD-%ED%85%8C%EC%9D%B4%EB%B8%94-%EC%A0%95%EC%9D%98%EC%84%9C)
+1. [ERD 설계](https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/ERD-%EC%84%A4%EA%B3%84)
 
 ### 🧩FE
 1. [[기술 검토 및 스택 선정|https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/%5BFE%5D-%EA%B8%B0%EC%88%A0-%EA%B2%80%ED%86%A0-%EB%B0%8F-%EC%8A%A4%ED%83%9D-%EC%84%A0%EC%A0%95]]
