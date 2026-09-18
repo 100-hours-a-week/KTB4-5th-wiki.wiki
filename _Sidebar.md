@@ -10,7 +10,7 @@
 1. 
 
 ### 🧩FE
-1. [[기술 검토 및 스택 선정|https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/%EA%B8%B0%EC%88%A0-%EA%B2%80%ED%86%A0-%EB%B0%8F-%EC%8A%A4%ED%83%9D-%EC%84%A0%EC%A0%95]]
+1. [[기술 검토 및 스택 선정|https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/%5BFE%5D-%EA%B8%B0%EC%88%A0-%EA%B2%80%ED%86%A0-%EB%B0%8F-%EC%8A%A4%ED%83%9D-%EC%84%A0%EC%A0%95]]
 2. [[유저 플로우 차트|https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/%EC%9C%A0%EC%A0%80-%ED%94%8C%EB%A1%9C%EC%9A%B0-%EC%B0%A8%ED%8A%B8]]
 3. [[공통 도메인 테크 스펙|https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/%5BFE%5D-%EA%B3%B5%ED%86%B5-%EB%8F%84%EB%A9%94%EC%9D%B8-%ED%85%8C%ED%81%AC-%EC%8A%A4%ED%8E%99]]
 4. [[냉장고/재고 도메인 테크 스펙|https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/%5BFE%5D-%EB%83%89%EC%9E%A5%EA%B3%A0-%EC%9E%AC%EA%B3%A0-%EB%8F%84%EB%A9%94%EC%9D%B8-%ED%85%8C%ED%81%AC-%EC%8A%A4%ED%8E%99]]
