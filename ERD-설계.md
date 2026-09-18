@@ -16,6 +16,9 @@
 - [recipe_steps](#recipe_steps)
 - [recipe_ingredients](#recipe_ingredients)
 - [in_memory_recommendation_cache](#in_memory_recommendation_cache)
+# ERD 다이어그램
+[ERDCloud 링크](https://www.erdcloud.com/d/y767tdHDsaZ8MA4NQ)
+
 # users
 ## 한 줄 역할
 
