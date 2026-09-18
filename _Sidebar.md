@@ -9,6 +9,7 @@
 ### ⚙️BE
 1. [ERD 설계](https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/ERD-%EC%84%A4%EA%B3%84)
 2. [API 명세](https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/API-%EB%AA%85%EC%84%B8)
+3. [기술 선정 및 스택 검토](https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/%EA%B8%B0%EC%88%A0-%EA%B2%80%ED%86%A0-%EB%B0%8F-%EC%8A%A4%ED%83%9D-%EC%84%A0%EC%A0%95)
 
 ### 🧩FE
 1. [[기술 검토 및 스택 선정|https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/%5BFE%5D-%EA%B8%B0%EC%88%A0-%EA%B2%80%ED%86%A0-%EB%B0%8F-%EC%8A%A4%ED%83%9D-%EC%84%A0%EC%A0%95]]
