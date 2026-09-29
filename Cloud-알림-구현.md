@@ -32,11 +32,6 @@ infra/discord-alerts/
 │   ├── existing-alarms.json
 │   ├── instances.example.json
 │   ├── discord-alerts.template.json   # 생성 결과
-│   └── lambda test/
-│       ├── README.md
-│       ├── test_alerts.py
-│       ├── test-event.json
-│       └── spot-test-event.json
 └── github/
     ├── README.md                     # 이슈 멘션 설치·운영
     ├── discord-mentions.yml
