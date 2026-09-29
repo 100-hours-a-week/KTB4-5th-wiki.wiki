@@ -43,9 +43,6 @@ infra/discord-alerts/
     ├── user-map.example.json
     └── deployment/
         ├── README.md                 # CI/CD 알림 설치·운영
-        ├── notify.py
-        ├── build_workflows.py
-        ├── test_notify.py
         └── discord-cicd-{fe,be,ai,cloud}.yml
 ```
 
