@@ -28,10 +28,8 @@ infra/discord-alerts/
 ├── aws/
 │   ├── README.md                     # AWS 시크릿·환경변수·배포
 │   ├── lambda_function.py
-│   ├── build_template.py
 │   ├── existing-alarms.json
-│   ├── instances.example.json
-│   ├── discord-alerts.template.json   # 생성 결과
+│   └── instances.example.json
 └── github/
     ├── README.md                     # 이슈 멘션 설치·운영
     ├── discord-mentions.yml
