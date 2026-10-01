@@ -24,8 +24,9 @@ flowchart TD
     receipt["영수증 촬영·AI 등록 · v2"] --> inventory
     photo["실물 촬영·AI 등록 · v3"] --> inventory
     inventory --> morning["아침 유통기한 알림 · v1"]
-    morning --> v1poll["v1 · 폴링으로 알림 확인"]
-    morning --> v1push["v1 · Push 수신"]
+    morning --> gen["08:00 알림 생성 · v1"]
+    gen --> v1poll["v1 · 폴링으로 알림 확인"]
+    gen --> v1push["v1 · Push 수신"]
     morning -.-> v2["v2 · SSE + Push, 재접속 시 Catch-up"]
     v1poll --> notice["임박·만료 물품 확인"]
     v1push --> notice
@@ -39,7 +40,7 @@ flowchart TD
     classDef base fill:#e8f1ff,stroke:#4175b5,color:#172b4d;
     classDef added fill:#e8f5e9,stroke:#4b8651,color:#16391a;
     classDef future fill:#fff1dc,stroke:#ad7927,color:#51340a;
-    class manual,inventory,morning,v1poll,v1push,notice,list,choice,direct base;
+    class manual,inventory,morning,gen,v1poll,v1push,notice,list,choice,direct base;
     class receipt,v2 added;
     class photo,recommend,recipe,consume future;
 ```
