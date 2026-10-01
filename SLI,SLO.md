@@ -24,8 +24,7 @@ flowchart TD
     receipt["영수증 촬영·AI 등록 · v2부터"] --> inventory
     photo["실물 촬영·AI 등록 · v3부터"] --> inventory
     inventory --> morning["아침 유통기한 알림 · v1부터"]
-    morning --> v1poll["v1 · API 폴링으로 알림 확인"]
-    morning --> v1push["v1 · Push 수신"]
+    morning --> v1poll["v1 · API 폴링으로 알림 확인 후 push"]
     morning -.-> v2["v2 계획 · SSE + Push 전송, 재접속 시 Catch-up"]
     v1poll --> notice["임박·만료 물품 확인"]
     v1push --> notice
