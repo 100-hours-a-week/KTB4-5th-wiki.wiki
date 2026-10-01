@@ -24,7 +24,12 @@ flowchart TD
     receipt["영수증 촬영·AI 등록 · v2부터"] --> inventory
     photo["실물 촬영·AI 등록 · v3부터"] --> inventory
     inventory --> morning["아침 유통기한 알림 · v1부터"]
-    morning --> notice["임박·만료 물품 확인"]
+    morning --> v1poll["v1 · API 폴링으로 알림 확인"]
+    morning --> v1push["v1 · Push 수신"]
+    morning -.-> v2["v2 계획 · SSE + Push 전송, 재접속 시 Catch-up"]
+    v1poll --> notice["임박·만료 물품 확인"]
+    v1push --> notice
+    v2 -.-> notice
     notice --> list["오늘까지인 재고 조회 · v1부터"]
     list --> choice{"재고 활용 방법"}
     choice -->|"바로 소비"| direct["과자·음료 등 직접 소비"]
@@ -34,8 +39,8 @@ flowchart TD
     classDef base fill:#e8f1ff,stroke:#4175b5,color:#172b4d;
     classDef added fill:#e8f5e9,stroke:#4b8651,color:#16391a;
     classDef future fill:#fff1dc,stroke:#ad7927,color:#51340a;
-    class manual,inventory,morning,notice,list,choice,direct base;
-    class receipt added;
+    class manual,inventory,morning,v1poll,v1push,notice,list,choice,direct base;
+    class receipt,v2 added;
     class photo,recommend,recipe,consume future;
 ```
 
@@ -44,9 +49,10 @@ flowchart TD
 | 아침 알림 | 한국 시간 08:00 전달 마감, 초기 허용 지연 1분(08:01까지 전달 시 시간 기준 충족) |
 | 서비스·시간 기준 | 초기 서비스 대상은 한국이며, 서버 업무 날짜·시간은 Asia/Seoul(KST, UTC+9) 기준입니다. 사용자별 시간대 설정은 지원하지 않습니다. |
 | 유통기한 단계 | D-3~D-1은 ‘임박’, 당일은 ‘만료’ |
-| 알림 채널 | SSE와 FCM Push를 모두 발송하며, 클라이언트 수신 확인 응답은 사용하지 않습니다. |
+| v1 알림 채널 | Polling + Push. 클라이언트가 GET R/notifications/stream(JSON 폴링)으로 최신 알림 ID를 확인하고, 변경 시 알림 목록·미읽음 수를 다시 조회합니다. 동시에 Push를 발송합니다. 클라이언트 수신 확인 응답은 사용하지 않습니다. |
+| v2 알림 채널(계획) | SSE + Push + Catch-up. SSE와 Push를 모두 발송하고, 재접속 시 API 조회로 받지 못한 알림을 동기화합니다(Catch-up). 클라이언트 수신 확인 응답은 사용하지 않습니다. |
 | 알림 평가 대상 | 알림 비활성 사용자, Push 권한 거부 사용자, 오프라인 기기는 제외합니다. 여러 기기 중 하나의 전송 성공으로 사용자 알림 성공을 판정합니다. |
-| 발송 처리 | 배치·Pub/Sub 기반으로 발송하며, 재접속 시 API 조회로 받지 못한 알림을 동기화합니다(Catch-up). |
+| 발송 처리 | v2는 배치·Pub/Sub 기반으로 발송하고, SSE 전송 서버가 Redis로 ACK를 보냅니다. v1의 알림 생성·Push 발송 처리 방식은 확인이 필요합니다. |
 | 소비 판정 | 추천 레시피를 기준으로 재고를 사용했다고 간주하여 처리 |
 
 레시피 기반 소비 처리는 실제 조리·섭취 확인과 다릅니다. 실제 소비 여부는 사용자가 입력한 수정사항 및 요리 레시피를 기준으로 보고, 사용자가 섭취하지 않거나 요리를 하지 않아서 발생하는 모든 상황들은 서비스 장애에 포함하지 않습니다.
@@ -59,13 +65,15 @@ flowchart TD
 |---|---|---|---|
 | 수동 재고 등록 | v1 이상 | POST R/ingredient, POST R/ingredients | 단건 생성 201·합산 200, 일괄 201과 실제 저장 결과 확인 |
 | 오늘까지인 재고 조회 | v1 이상 | GET R/ingredients, GET /api/v1/ingredients/{ingredient-id} | 목록·상세 200과 날짜·재고 내용 확인. 당일 판정은 아래 명세 차이 확인 필요 |
-| 알림 확인·Catch-up | v1 이상 | GET R/notifications | 목록 200, 페이지를 포함한 누락 알림 복구 여부 확인 |
-| 아침 알림 발송 | v1 이상 | 사용자 호출 API가 아닌 배치·Pub/Sub·전달 기록 | 제외 조건 적용 후 발송 대상 중 KST 08:01까지 전송 완료된 비율. 월간 목표 99.9%, 목록 조회 성공과 별도 측정 |
+| 알림 확인(폴링) | v1 | GET R/notifications/stream → GET R/notifications, GET R/notifications/unread-count | JSON 200과 최신 알림 ID·목록·미읽음 수의 정확성 확인. /stream은 SSE 연결이 아닌 JSON 폴링 API |
+| 아침 알림 발송(Polling + Push) | v1 | 사용자 호출 API가 아닌 알림 생성·Push 전송 기록 | 제외 조건 적용 후 발송 대상 중 KST 08:01까지 알림이 생성되어 폴링으로 조회 가능하고 Push 전송이 완료된 비율. 두 채널 결과의 합산 규칙은 미정. 월간 목표 99.9%, 폴링 API 성공률과 별도 측정 |
+| 알림 Catch-up | v2 계획 | GET R/notifications | 재접속 시 페이지를 포함한 누락 알림 복구 여부 확인 |
+| 아침 알림 발송(SSE + Push) | v2 계획 | 사용자 호출 API가 아닌 배치·Pub/Sub·전달 기록 | 제외 조건 적용 후 발송 대상 중 KST 08:01까지 전송 완료된 비율. 월간 목표 99.9%, Catch-up 성공과 별도 측정 |
 | AI 재고 등록 | 영수증 v2 이상·실물 v3 | POST /api/v1/image-analyses → GET /api/v1/image-analyses/{analysisId} → POST R/ingredients 또는 R/ingredient | 하나의 등록 기능으로 측정. 접수 202·조회 200만으로 성공 처리하지 않고 인식 결과와 최종 저장까지 확인 |
 | 요리 추천 | v3 | POST R/recommendation-jobs → GET R/recommendations → GET R/recipes/{recipeId} | 생성 접수와 결과 제공을 구분. GET은 AI를 호출하지 않으며 유효한 추천·상세 제공까지 확인 |
 | 레시피 기반 소비 처리 | v3 | POST R/cooking-records | 선택 레시피의 조리 기록·차감이 한 번만 반영되는지 확인. 성공 코드 불일치는 아래 확인 필요 |
 
-보조 관측 대상으로 직접 소비의 POST /api/v1/ingredients/{ingredient-id}, Push 구독의 POST /api/v1/push-subscriptions, 알림 배지의 GET R/notifications/unread-count를 둡니다. GET R/notifications/stream은 전송 방식 확인 후 포함합니다. 내부 POST /ai/v1/recipe-recommendations는 원인 분석용으로 관측하며 사용자 여정을 중복 집계하지 않습니다.
+보조 관측 대상으로 직접 소비의 POST /api/v1/ingredients/{ingredient-id}, Push 구독의 POST /api/v1/push-subscriptions를 둡니다. 내부 POST /ai/v1/recipe-recommendations는 원인 분석용으로 관측하며 사용자 여정을 중복 집계하지 않습니다.
 
 ### 공통 계산 기준
 
@@ -87,12 +95,26 @@ flowchart TD
 
 발송을 시도한 건수만 분모로 잡으면 배치 미실행이나 대상 누락을 놓칠 수 있습니다. 날짜별 전체 대상·완료·누락·중복 건수와 배치 시작·종료를 대조합니다.
 
-성공 판정 지점은 서버 측 전송 완료입니다. 사용자별 논리적 알림을 한 건으로 세고 여러 기기 중 하나만 성공해도 성공으로 집계합니다. 08:01 이후 Catch-up 복구는 정시 전송 성공에 포함하지 않습니다.
+성공 판정 지점은 서버 측 전송 완료입니다. 사용자별 논리적 알림을 한 건으로 세고 여러 기기 중 하나만 성공해도 성공으로 집계합니다.
+
+#### v1: Polling + Push
+
+| 채널 | 성공·실패 판정 |
+|---|---|
+| Polling | 각 발송일 KST 08:01까지 대상 사용자의 아침 알림이 생성되어 GET R/notifications/stream·GET R/notifications로 조회 가능하면 성공. 폴링 API 자체의 응답 성공률은 요청 기반 가용성으로 별도 측정 |
+| FCM Push | 대상 기기별 FCM 발송 성공 응답(접수 성공)을 기준으로 판정하며, 오류 응답은 실패로 봅니다. 기기 도착을 의미하지는 않습니다. |
+
+폴링 간격, 알림 조회 가능 시각, 화면 반영 허용 지연은 별도로 확정합니다. Polling과 Push 결과를 합치는 규칙(예: 둘 다 성공해야 성공인지, 하나만 성공해도 성공인지)도 정해야 합니다. v2의 SSE ACK·Catch-up 판정은 v1에 적용하지 않습니다.
+
+#### v2 계획: SSE + Push + Catch-up
+
+아래 기준은 v2 설계이며 구현 완료를 전제로 하지 않습니다.
 
 | 채널 | 성공·실패 판정 |
 |---|---|
 | SSE | 전송 서버가 전송 후 Redis로 보내는 ACK가 판정 범위 내 정확히 1개이면 성공, 0개 또는 여러 개이면 실패 |
 | FCM Push | 대상 기기별 FCM 발송 성공 응답(접수 성공)을 기준으로 판정하며, 오류 응답은 실패로 봅니다. 기기 도착을 의미하지는 않습니다. |
+| Catch-up | 재접속 시 GET R/notifications로 누락 알림을 복구하면 성공. 08:01 이후 Catch-up 복구는 정시 전송 성공에 포함하지 않고 별도로 측정 |
 
 ACK의 식별 범위와 대기·중복 관측 시간, 두 채널의 결과를 합치는 규칙은 추가로 정합니다. 특히 SSE 중복 ACK와 FCM 성공이 함께 발생했을 때 전체 실패로 볼지 확정해야 합니다. 오프라인 제외는 발송 결과를 보고 사후 결정하지 않도록 대상 선정 시점과 근거를 정합니다. [FCM 전송·수신 구분](https://firebase.google.com/docs/cloud-messaging/understand-delivery)
 
@@ -117,30 +139,56 @@ AI 재고 등록은 사진 제출부터 인식·저장까지 하나의 기능으
 
 | 대상 | 결정한 목표 |
 |---|---|
-| 아침 알림 | 제외 조건 적용 후 해당 월 발송 대상의 99.9% 이상이 각 발송일 KST 08:01까지 전송 완료 |
-| 요청 기반 가용성(작업 성공률) | 수동 등록·조회, 알림 조회·Catch-up, AI 재고 등록, 요리 추천·소비 처리 각각 월간 99.9% 이상 |
+| v1 아침 알림(Polling + Push) | 제외 조건 적용 후 해당 월 발송 대상의 99.9% 이상이 각 발송일 KST 08:01까지 전달 완료. Polling·Push 결과 합산 규칙은 확정 필요 |
+| v2 아침 알림(SSE + Push, 계획) | 제외 조건 적용 후 해당 월 발송 대상의 99.9% 이상이 각 발송일 KST 08:01까지 전송 완료. 구현·계측 후 평가 |
+| 요청 기반 가용성(작업 성공률) | 수동 등록·조회, 알림 조회(v1 폴링)·Catch-up(v2), AI 재고 등록, 요리 추천·소비 처리 각각 월간 99.9% 이상 |
 | 수동 재고 등록·재고 조회 응답시간 | 각각 p95 ≤ 1초, p99 ≤ 10초. AI 등록 목표는 별도 결정 |
 
 수동 등록·조회 지연 목표는 평가 대상의 **95% 이상이 1초 이내, 99% 이상이 10초 이내**라는 두 조건으로 관리합니다. 등록과 조회는 각각 평가하며, 사용자 요청 시작부터 결과가 화면에 반영될 때까지 측정합니다. 서버 응답시간만으로 대체하지 않으며 클라이언트의 시작·완료 이벤트를 연결합니다. API별 분리 범위와 화면 반영 완료 이벤트는 확정해야 합니다. 빠른 오류 응답을 성공으로 볼지 등 실패·timeout의 집계 규칙은 아직 미정이므로, 응답시간 목표를 성공률 목표로 대신하지 않습니다.
 
 목표 선정 근거: IBM은 높은 중요도의 산업 외 시스템에서 99.9% 또는 99.99% 가용성을 고려할 수 있다고 설명합니다. 이를 참고해 다먹자의 초기 요청 기반 가용성 목표를 99.9%로 선택했습니다. IBM의 설명은 시간 기반 가용성에 관한 것이므로, 작업 성공률에 같은 수치를 적용하는 것은 프로젝트의 설계 결정이며 실제 달성 가능성은 운영 데이터로 검증합니다. [IBM — What is high availability?](https://www.ibm.com/think/topics/high-availability)
 
+### 응답시간 측정 방식: 브라우저 측정(RUM)
+
+응답시간은 사용자의 브라우저에서 직접 측정합니다(RUM: Real User Monitoring, 실사용자 모니터링).
+
+| 단계 | 방법 |
+|---|---|
+| 시작 | 사용자가 등록·조회를 실행하는 순간(버튼 클릭, 화면 진입 등) `performance.mark()`로 시작 시각을 기록 |
+| 완료 | 요청 결과가 화면에 그려진 직후(렌더링 후 `requestAnimationFrame` 콜백) 완료 시각을 기록 |
+| 계산 | 완료 − 시작. 같은 기기·같은 시계(`performance.now()` 기준)로 재므로 클라이언트와 서버 사이의 시계 차이 영향을 받지 않음 |
+| 전송 | 측정값을 기능명·결과(성공/실패)·버전 정보와 함께 `navigator.sendBeacon()`으로 수집 지점에 전송 |
+
+**선택 이유와 트레이드오프**
+
+- 장점: "사용자 요청 시작부터 결과가 화면에 반영될 때까지"라는 목표 정의를 그대로 측정합니다. DNS·TLS 연결, 네트워크 왕복, BE 처리, 응답 파싱·렌더링이 모두 포함됩니다.
+- 단점: FE 코드에 계측을 추가해야 하므로 FE 팀과의 협의와 구현이 필요합니다. 측정값을 보내기 전에 탭을 닫거나 오프라인이 되면 값이 빠집니다. 기능마다 "화면 반영 완료" 시점을 따로 정의해야 합니다. 사용자 기기·회선 성능의 영향을 받으므로 BE 문제와 클라이언트 환경 문제를 이 값만으로는 구분할 수 없습니다.
+
+**검토했지만 채택하지 않은 방식**
+
+| 방식 | 채택하지 않은 이유 |
+|---|---|
+| BE에서 요청 도착 시간 × 2 + 처리 시간으로 추정 | 클라이언트와 서버의 시계가 맞지 않아 요청 도착 시간을 정확히 알 수 없습니다. 요청과 응답의 크기·회선 속도가 달라 왕복이 대칭이 아니며, 렌더링 시간이 빠집니다. |
+| Nginx 로그(`$request_time`, `$upstream_response_time`, `$tcpinfo_rtt`) | FE 수정 없이 실제 TCP 왕복 시간과 BE 처리 시간을 얻을 수 있지만, 연결 수립 이전 구간과 화면 렌더링이 빠져 목표 정의보다 항상 짧게 측정됩니다. 원인 분석용 보조 지표로는 활용할 수 있습니다. |
+| 합성 모니터링(정해진 시나리오 자동 실행) | 사용자가 없어도 측정되지만, 고정된 위치·기기에서 실행되므로 실제 사용자 환경을 대표하지 못합니다. |
+
 ### 남은 결정
+
+v1 기준으로 SLO를 운영하는 데 필요한 결정만 남깁니다.
 
 | 영역 | 남은 결정 |
 |---|---|
-| 공통 | 선정 API의 실제 배포 여부·환경, PL 미팅에서 전체 4xx 판정 및 실패·제외 규칙 확정, 미설정 지표의 목표, 담당자·검토일 |
-| 알림 대상 | 만료일이 지난 물품·수량 0·발송 직전 재고 변경 처리, 오프라인 등 제외 조건을 판단하는 시점·근거 |
-| 전달 계측 | ACK 식별 범위·대기 시간·중복 관측 시간, 여러 기기·두 채널 결과의 합산 규칙(특히 중복 ACK와 FCM 성공이 함께 발생한 경우) |
-| AI | 처리 시간·인식 품질 목표, 지원 사진·필드, 정답 데이터와 평가 주기, 부분 인식·사용자 확인 대기 처리 |
-| 추천·소비 | 유효한 추천 기준, 여러 결과 중 기준 레시피, 차감 시점·단위·재고 부족 처리 |
-| 계측 | 실제 데이터 소스·계산 쿼리·수집 주기, 소량 트래픽·수집 누락 처리 |
-| 명세 확인 | 알림 탭 19행의 /stream은 JSON 폴링으로 명시되어 SSE 운영 설명과 다릅니다. 재고 탭 8·19행은 D-day를 EXPIRING_SOON으로 정의하므로 EXPIRED 필터를 당일 조회로 사용하면 안 됩니다. 운영 기준은 확인 전까지 유지합니다. |
-| 응답 확인 | 추천 탭 24행의 요리 적용은 설명상 204이나 상태·예시는 200입니다. 재고 인식의 PARTIALLY_COMPLETED·NEEDS_REVIEW와 사용자 확인 대기 처리, 추천 작업의 완료 계측도 확정해야 합니다. |
+| 실패 판정 | PL 미팅에서 4xx·timeout·연결 실패를 성공·실패·평가 제외 중 무엇으로 볼지 확정 |
+| v1 알림 | 폴링 간격과 알림 조회 가능 시각, Polling·Push 결과 합산 규칙, 알림 대상 제외 기준(만료일이 지난 물품·수량 0·발송 직전 재고 변경) |
+| 응답시간 계측 | 기능별 화면 반영 완료 시점, RUM 구현 방식(직접 구현 또는 도구 사용), FE 팀 협의 |
+| 계측 기반 | 측정 데이터 소스·계산 쿼리·수집 주기 |
+| 명세 확인 | 재고 탭 8·19행은 D-day를 EXPIRING_SOON으로 정의하므로, 당일 재고 조회에 EXPIRED 필터를 쓰지 않는지 확인 |
+
+v2·v3 기능(SSE ACK·Catch-up, AI 재고 등록, 요리 추천·소비 처리)의 세부 결정은 해당 버전 착수 시 정합니다.
 
 ## 5. 오류 예산과 별도 알림 설계
 
-알림의 월간 오류 예산은 **월간 평가 대상 알림 수 × 0.001**입니다. 예를 들어 대상이 100,000건이면 정시 전송 완료 조건을 만족하지 못한 알림을 100건까지 허용합니다. 그 외 작업의 성공률 오류 예산은 각 평가 대상의 0.1%입니다. 재고 지연은 1초 초과 비율 5%와 10초 초과 비율 1%를 각각 평가하며 두 예산을 합산하지 않습니다. 실패·제외 기준 확정 후 실제 집계식을 완성합니다.
+아침 알림의 월간 오류 예산은 v1·v2 각각 **월간 평가 대상 알림 수 × 0.001**입니다. 예를 들어 대상이 100,000건이면 정시 전송 완료 조건을 만족하지 못한 알림을 100건까지 허용합니다. 그 외 작업의 성공률 오류 예산은 각 평가 대상의 0.1%입니다. 재고 지연은 1초 초과 비율 5%와 10초 초과 비율 1%를 각각 평가하며 두 예산을 합산하지 않습니다. 실패·제외 기준 확정 후 실제 집계식을 완성합니다.
 
 SLO 미달을 대응 기준으로 삼되, 운영자 알림의 발생 구간·심각도·수신자·대응·복구 조건은 별도 알림 설계에서 정합니다. 월말 최종 판정과 운영 중 조기 경보는 구분하며, 월간 SLO가 깨질 때까지 기다리는 방식으로 고정하지 않습니다.
 ## 6. 출처
@@ -152,6 +200,8 @@ SLO 미달을 대응 기준으로 삼되, 운영자 알림의 발생 구간·심
 - [스마트 냉장고 API 시트](https://docs.google.com/spreadsheets/d/1GCKBe8YhoNOzQ3taUI94wlg1xR-9Ky_g_RRe93bUe6M/edit?gid=562653807#gid=562653807) — 열람일: 2026-10-01. 재고 8·19·36·46·57행, 재고 인식 3·12행, 추천 3·9·17·24·33행, 알림 3·15·19·23행: 사용자 여정별 API 경로·동작 정의.
 
 - 어다희·천기철, LY Corporation: [신뢰성 향상을 위한 SLI/SLO 도입 1편 — 소개와 필요성](https://techblog.lycorp.co.jp/ko/sli-and-slo-for-improving-reliability-1) — 사용자 여정 중심의 지표와 목표 설계
+- MDN: [Performance.mark()](https://developer.mozilla.org/en-US/docs/Web/API/Performance/mark), [Navigator.sendBeacon()](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/sendBeacon) — 브라우저 응답시간 측정·전송 방법. 열람일: 2026-10-01.
+- Nginx: [ngx_http_core_module — Embedded Variables](https://nginx.org/en/docs/http/ngx_http_core_module.html#variables) — `$request_time`·`$tcpinfo_rtt` 정의. 열람일: 2026-10-01.
 - Google SRE: [Implementing SLOs](https://sre.google/workbook/implementing-slos/) — 지표 정의와 목표 설정
 - Google SRE: [Alerting on SLOs](https://sre.google/workbook/alerting-on-slos/) — 오류 예산 기반 알림
 - Google SRE: [Data Processing Pipelines](https://sre.google/workbook/data-processing/) — 처리 파이프라인의 정확성 목표
