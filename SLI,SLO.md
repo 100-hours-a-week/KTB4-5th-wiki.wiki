@@ -104,11 +104,19 @@ flowchart TD
 
 **시간 초과·연결 실패**
 
-| 실패 위치 | 예시 | 판정 |
-|---|---|---|
-| Nginx ↔ BE | BE 다운·재배포 중(502), BE 응답 지연(504) | 실패 |
-| BE 내부 | DB 연결 시간 초과, 처리 중 예외(500) | 실패 |
-| 사용자 ↔ Nginx | 사용자 회선 불량, DNS·TLS 실패, AWS 장애 | 평가 제외 (Sentry로 건수만 관측) |
+```mermaid
+flowchart LR
+    U(["사용자"]) --- Z1["사용자 ↔ Nginx<br/>회선 불량 · DNS·TLS 실패 · AWS 장애<br/>평가 제외 (Sentry로 건수만 관측)"]
+    Z1 --- N(["Nginx"])
+    N --- Z2["Nginx ↔ BE<br/>502 BE 다운·재배포<br/>504 BE 응답 지연<br/>실패"]
+    Z2 --- BE(["BE"])
+    BE --- Z3["BE 내부<br/>500 DB 연결 시간 초과 · 처리 중 예외<br/>실패"]
+    Z3 --- DB(["DB"])
+    classDef excluded fill:#eeeeee,stroke:#888888,color:#333333;
+    classDef failure fill:#fde2e1,stroke:#c0504d,color:#5a1a18;
+    class Z1 excluded;
+    class Z2,Z3 failure;
+```
 
 - 사용자 ↔ Nginx 구간을 제외하는 이유: v1은 Route 53에서 Nginx로 바로 연결되므로 이 구간에서 우리 쪽 책임인 장애는 AWS 장애 뿐입니다. 반면 이 구간의 실패는 대부분 사용자의 인터넷 미연결·약한 회선 같은 외부 요인이며, 클라이언트 기록만으로는 둘을 구분하기 어렵습니다.
 - 트레이드오프: 서버 기록(Nginx·BE)만으로 판정해 기준이 명확하고 사용자 환경 문제가 섞이지 않습니다. 대신 요청이 서버까지 오지 못하는 드문 장애는 성공률에 드러나지 않으므로, Sentry에서 짧은 시간에 여러 사용자의 네트워크 오류가 동시에 늘어나는지로 확인합니다.
@@ -134,12 +142,22 @@ flowchart TD
 - 사용자별 알림을 한 건으로 세고, 여러 기기 중 하나만 Push 접수에 성공해도 성공입니다.
 - Push 대상 사용자(활성 Push 기기가 있고 만료 알림 수신을 켠 사용자)는 알림 생성과 Push 접수가 **모두 성공해야** 성공입니다. 그 외 사용자는 알림 생성만으로 판정합니다.
 
-| 알림 생성(08:01까지) | Push 접수(08:01까지) | 판정 |
-|---|---|---|
-| 성공 | 성공 | 성공 |
-| 성공 | 실패 | 실패 |
-| 실패 | (발송 안 됨) | 실패 |
-| 성공 | Push 대상 아님 | 성공 |
+```mermaid
+flowchart TD
+    A{"08:01까지 알림 생성?"} -->|아니오| F["실패"]
+    A -->|예| B{"Push 대상 사용자?<br/>활성 Push 기기 + 만료 알림 수신 켬"}
+    B -->|아니오| S["성공"]
+    B -->|예| C{"Push 발송 결과<br/>사용자의 기기 중 하나라도"}
+    C -->|"ACCEPTED (08:01까지 접수)"| S
+    C -->|"CANCELLED (구독 만료 · 수신자 사용 불가)"| X["평가 제외"]
+    C -->|"FAILED 또는 08:01 이후 접수"| F
+    classDef ok fill:#e3f2e1,stroke:#4b8651,color:#16391a;
+    classDef ng fill:#fde2e1,stroke:#c0504d,color:#5a1a18;
+    classDef ex fill:#eeeeee,stroke:#888888,color:#333333;
+    class S ok;
+    class F ng;
+    class X ex;
+```
 
 - 알림 생성 성공: 08:01까지 알림이 생성되어 폴링으로 조회할 수 있는 상태
 - Push 접수 성공: 브라우저 푸시 서비스(Chrome은 FCM, Safari는 Apple, Firefox는 Mozilla)가 2xx로 접수한 상태. 기기 도착을 의미하지는 않습니다.
@@ -161,8 +179,24 @@ flowchart TD
 
 **발송 흐름과 집계 시 유의점**
 
+```mermaid
+flowchart LR
+    subgraph ONTIME["정시 구간 (08:00 ~ 08:01): 성공 인정"]
+        T0["08:00<br/>배치 시작"] --> T1["알림 생성<br/>냉장고별"] --> T2["Push 1차 발송<br/>기기별"]
+    end
+    T2 --> CUT{{"08:01<br/>정시 기준"}}
+    subgraph LATE["정시 이후: 접수돼도 정시 기준으로는 실패"]
+        R1["재시도 1<br/>약 08:05"] --> R2["재시도 2<br/>약 08:20"] --> R3["재시도 3<br/>약 08:50"] --> DL["12:00<br/>발송 마감"]
+    end
+    CUT -->|"1차 실패 시"| R1
+    classDef cut fill:#fff1dc,stroke:#ad7927,color:#51340a;
+    class CUT cut;
+    style ONTIME fill:#e3f2e1,stroke:#4b8651
+    style LATE fill:#fde2e1,stroke:#c0504d
+```
+
 - 08:00 배치가 냉장고별로 알림을 생성한 뒤, 생성된 알림을 기준으로 기기별 Push를 발송합니다. 알림 생성에 실패하면 Push도 발송되지 않습니다.
-- Push 실패 시 5분·15분·30분 뒤 재시도하고 정오가 지나면 중단합니다. 첫 재시도가 5분 뒤이므로 재시도로 접수돼도 정시 기준으로는 실패입니다.
+- Push 실패 시 직전 실패 시점부터 5분·15분·30분 뒤에 차례로 재시도하고(1차 실패가 08:00이면 약 08:05·08:20·08:50), 정오가 지나면 중단합니다. 첫 재시도가 5분 뒤이므로 재시도로 접수돼도 정시 기준으로는 실패입니다.
 - 알림 생성에 실패한 냉장고는 DB에 남지 않고 배치 로그(`failedRefrigeratorCount`)에만 남습니다. 발송 시도 건수만 평가 대상으로 잡으면 대상 누락을 놓치므로, 전체 대상 수는 배치 로그에서 함께 가져옵니다.
 
 **알림 대상 재고**
@@ -180,17 +214,23 @@ flowchart TD
 
 EC2의 로그를 CloudWatch Logs로 수집하고, 지표 필터(Metric Filter)로 실시간 집계합니다.
 
-| 단계 | 주기 | 방법 |
-|---|---|---|
-| 로그 전송 | 약 5초 | CloudWatch Agent 기본값으로 EC2 로그를 CloudWatch Logs에 전송 |
-| 계산 | 1분 | 지표 필터가 응답 코드별 건수(2xx·4xx·5xx)를 CloudWatch 지표로 기록 |
-| 판정 | 월 | 한 달 동안의 성공·실패 건수를 합산해 SLO 달성 여부 판정 |
-
-| SLI | 데이터 출처 |
-|---|---|
-| 작업 성공률 | Nginx 접근 로그·BE 로그(CloudWatch Logs) |
-| 아침 알림 | 알림·Push 발송 기록(DB), 08:00 배치 로그(CloudWatch Logs) |
-| 응답시간 | Sentry |
+```mermaid
+flowchart LR
+    subgraph EC2["EC2"]
+        NG["Nginx 접근 로그"]
+        BL["BE 로그"]
+        BT["08:00 배치 로그"]
+    end
+    NG & BL & BT --> AG["CloudWatch Agent"]
+    AG -->|"약 5초"| CL["CloudWatch Logs"]
+    CL -->|"지표 필터 · 1분"| CM["CloudWatch 지표<br/>응답 코드별 건수"]
+    DB[("DB<br/>알림·Push 발송 기록")]
+    SE["Sentry<br/>브라우저 응답시간"]
+    CM -->|"작업 성공률"| M["월 합산 · SLO 판정"]
+    CL -->|"알림 대상 수"| M
+    DB -->|"아침 알림"| M
+    SE -->|"응답시간"| M
+```
 
 - 1분 주기를 선택한 이유: 지표 필터는 로그가 도착할 때마다 평가하지만 지표 값은 1분 단위로 기록하므로, 코드 수정 없이 얻을 수 있는 가장 짧은 주기입니다. 장애가 나면 약 1~2분 안에 지표에 반영됩니다.
 - 트레이드오프: 1초 단위 집계는 BE 로그 형식을 바꾸거나(EMF) 지표를 직접 보내야(PutMetricData) 하므로 채택하지 않았습니다. 또한 지표 필터는 조건별 건수만 셀 수 있어, 4xx 제외·API별 분리처럼 조건이 늘어나면 필터도 그만큼 늘어납니다.
@@ -257,7 +297,7 @@ sequenceDiagram
     U->>B: 등록 버튼 클릭
     Note over U,B: 측정 제외: 입력 처리
 
-    rect rgb(225, 238, 255)
+    rect rgba(66, 133, 244, 0.18)
         Note over B,DB: 측정 구간 (Sentry http.client)
         B->>N: POST R/ingredients 요청 전송 ① 측정 시작
         Note over B,N: DNS 조회·TLS 연결·네트워크 전송
