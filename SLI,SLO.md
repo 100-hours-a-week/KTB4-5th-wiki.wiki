@@ -27,7 +27,6 @@ flowchart TD
     morning --> v1poll["v1 · API 폴링으로 알림 확인 후 push"]
     morning -.-> v2["v2 계획 · SSE + Push 전송, 재접속 시 Catch-up"]
     v1poll --> notice["임박·만료 물품 확인"]
-    v1push --> notice
     v2 -.-> notice
     notice --> list["오늘까지인 재고 조회 · v1부터"]
     list --> choice{"재고 활용 방법"}
