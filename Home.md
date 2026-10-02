@@ -1,5 +1,8 @@
 # 프로젝트 이름
 
+https://github.com/user-attachments/assets/4175ef03-c1cb-4ef7-ab19-66f2c21e2358
+
+
 ### 프로젝트 기간: 2026.08.24 ~ 2026.11.17 <br>
 ### [서비스 바로가기](https://dameokja.com)
 
