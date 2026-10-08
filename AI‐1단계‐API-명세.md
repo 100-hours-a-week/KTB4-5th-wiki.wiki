@@ -23,15 +23,17 @@ flowchart TD
     B -->|업로드 주소 발급| U
     U -->|이미지 업로드| S[(S3)]
     B -->|분석 요청| A[AI Model API]
-    A -->|허용된 객체 읽기| S
     A --> Q[FastAPI 인메모리 작업 큐]
-    Q --> W[단일 분석 워커]
-    W --> T{MobileNetV3 유형 판별}
-    T -- 영수증 --> R[영수증 분석<br/>OCR·상품 사전·필요 시 Gemma]
-    T -- 식품 실물 --> P[실물 분석<br/>바코드·포장 문자·식품 후보]
-    T -- 미인식 --> N[재촬영·직접 입력]
-    R --> V[공통 결과 검증]
+    Q --> W[분석 소비자 2개]
+    W -->|S3 서명 URL·SHA-256| G[원격 GPU Worker]
+    G -->|이미지 내려받기| S
+    G --> T{MobileNetV3 유형 판별}
+    T -- 영수증 --> R[PP-OCRv5·미확정 행만 Gemma]
+    T -- 식품 실물 --> P[PP-OCRv5·YOLO-World 영역 분리·Gemma 비전]
+    T -- 기타 --> N[빈 결과·재촬영·직접 입력]
+    R --> V[EC2 후처리<br/>PostgreSQL 카탈로그·소비기한 규칙·상태 판정]
     P --> V
+    N --> X
     V --> X[인메모리 임시 분석 결과]
     X -->|완료 콜백| B
     B -->|결과 확인·수정| U
@@ -39,27 +41,28 @@ flowchart TD
     B --> I[(냉장고 재고)]
 ```
 
-그림에서는 전체 서비스 경계와 유형별 분기만 보여줍니다. 분석 작업의 큐·상태·결과는 단일 FastAPI 인스턴스의 메모리에만 존재하며 외부 작업 저장소에 영속화하지 않습니다. 레시피 원본은 AI PostgreSQL에서 관리하고, 백엔드 MySQL의 레시피 테이블은 동기화된 사본으로 사용합니다. 상품·별칭·비식품·보관기간 보조 자료의 저장 위치는 아직 정하지 않았습니다.
+그림에서는 전체 서비스 경계와 유형별 분기만 보여줍니다. 분석 작업의 큐·상태·결과는 단일 FastAPI 인스턴스의 메모리에만 존재하며 외부 작업 저장소에 영속화하지 않습니다. 레시피 원본은 AI PostgreSQL에서 관리하고, 백엔드 MySQL의 레시피 테이블은 동기화된 사본으로 사용합니다. 상품 카탈로그·별칭·보관기간 보조 자료는 AI PostgreSQL의 `receipt_ai` 스키마에 둡니다. 모델 추론은 원격 GPU Worker가 맡고, EC2 FastAPI는 큐·상태·후처리·콜백을 맡습니다.
 
 AI Model API는 외부 사용자에게 직접 공개하지 않습니다. 인증, 냉장고 소유권 확인, 요청량 제한은 서비스 백엔드가 담당하고 AI API는 내부 서비스 인증을 통과한 요청만 받습니다.
 
 이미지 분석은 수 초가 걸리거나 재시도가 발생할 수 있으므로 비동기 작업으로 처리합니다. 사용자는 업로드 직후 `처리 중` 상태를 받고, 완료 후 결과 확인 화면으로 이동합니다.
 
-### PWA와 EC2의 책임 경계
+### PWA·EC2·GPU Worker의 책임 경계
 
 | 영역 | 담당 기능 | 담당하지 않는 기능 |
 | --- | --- | --- |
 | PWA | 촬영·파일 선택, 이미지 크기 조절·압축, S3 업로드, 작업 상태 조회, 결과 확인·수정 | 분류, 문자 인식, 상품 판별, 보관기간 계산, 추천 순위 계산 |
 | 서비스 백엔드 | 인증·권한, Presigned URL 발급, MySQL 재료 관리, 사용자 확정 재고 저장, AI 작업 상태 중계, 레시피 동기화 실행 | 모델 추론, AI PostgreSQL 원본 수정 |
-| FastAPI 분석 런타임 | 인메모리 접수 큐·상태·결과, 파이프라인 조정, CPU 추론 실행 분리 | 영속 작업 복구, 사용자 인증과 냉장고 권한 판단 |
+| FastAPI 분석 런타임(EC2) | 인메모리 접수 큐·상태·결과, 원격 추론 호출, PostgreSQL 카탈로그·소비기한 규칙 조회, 상태 판정, 완료 콜백 | 모델 추론, 영속 작업 복구, 사용자 인증과 냉장고 권한 판단 |
+| GPU Worker(RunPod) | 서명 URL 이미지 다운로드·해시 검증, MobileNetV3·PP-OCRv5·YOLO-World·Gemma 추론 | DB 조회, 소비기한 정책, 최종 응답 생성 |
 | 레시피 추천 모듈 | 전달받은 재료 검증, AI PostgreSQL 레시피 검색, 제외 재료 적용, 임박도·보유율 규칙 점수 계산 | 백엔드 MySQL 재료 수정 |
 | 레시피 동기화 모듈 | AI PostgreSQL의 변경 레시피를 안정 식별자와 버전으로 제공 | 백엔드 MySQL 직접 접속·수정 |
 
-브라우저 기기 성능에 따라 결과가 달라지지 않도록 모델 추론은 EC2에서 수행합니다. PWA의 이미지 리사이즈·압축은 추론이 아니라 전송량을 줄이기 위한 입력 준비 단계입니다.
+브라우저 기기 성능에 따라 결과가 달라지지 않도록 모델 추론은 서버 측 GPU Worker에서 수행합니다. PWA의 이미지 리사이즈·압축은 추론이 아니라 전송량을 줄이기 위한 입력 준비 단계입니다.
 
-초기 출시에서는 AWS 그래픽 처리장치를 사용하지 않습니다. 단일 FastAPI 인스턴스가 `asyncio.Queue` 하나와 인메모리 작업 상태를 소유하고, 소비자 코루틴 하나가 분석 파이프라인을 순서대로 실행합니다. CPU 추론은 FastAPI 이벤트 루프를 막지 않도록 전용 실행기에서 수행합니다. 실행기를 스레드로 할지 자식 프로세스로 할지와 작업자 수는 실제 모델의 스레드 안전성·메모리 측정 전까지 확정하지 않습니다. Uvicorn 웹 worker는 큐가 분리되지 않도록 1개로 제한합니다.
+EC2 CPU 단독 추론은 실측에서 OCR 메모리 증가와 Gemma 지연 때문에 목표 시간을 맞추지 못해, 모델 추론을 AWS 밖의 GPU Worker(RunPod, 검증은 Colab T4)로 분리했습니다. 단일 FastAPI 인스턴스가 `asyncio.Queue` 하나와 인메모리 작업 상태를 소유하고, 소비자 코루틴 2개(`ANALYSIS_CONSUMER_COUNT`)가 큐를 나눠 처리합니다. 소비자는 작업마다 S3 서명 URL(10분)과 SHA-256을 Worker의 `POST /internal/v1/infer`에 한 번 보내며 EC2가 이미지 바이트를 중계하지 않습니다. Worker는 요청 2개까지 받고 OCR·Gemma는 각각 1개씩 직렬로 실행합니다. 재시도 가능한 실패는 LangGraph 상태 그래프로 1회 재실행합니다. Uvicorn 웹 worker는 큐가 분리되지 않도록 1개로 제한합니다. 같은 코드에서 `INFERENCE_BACKEND=local`로 EC2 단독 추론도 가능하지만 운영 경로는 아닙니다.
 
-프로세스 재시작·배포·EC2 중지 시 대기·처리·완료 작업이 모두 사라집니다. 이 동작을 MVP의 명시적 제약으로 수용하며 자동 복구를 보장하지 않습니다. 종료 시 신규 접수를 중단하고 정해진 유예시간 동안 진행 작업을 기다리되, 유예시간 값은 운영 측정 후 확정합니다. 서비스 제공 시간에는 AI 인스턴스를 실행 상태로 유지해야 하며, 중지된 동안 서비스 백엔드는 작업을 대신 보관하지 않고 `503 AI_GATEWAY_UNAVAILABLE`과 직접 입력 경로를 제공합니다.
+프로세스 재시작·배포·EC2 중지 시 대기·처리·완료 작업이 모두 사라집니다. 이 동작을 MVP의 명시적 제약으로 수용하며 자동 복구를 보장하지 않습니다. 종료 시 신규 접수를 중단하고 소비자를 즉시 종료하므로 처리 중이던 작업도 유실됩니다. 진행 작업을 기다리는 유예시간은 아직 구현하지 않았습니다. 서비스 제공 시간에는 AI 인스턴스를 실행 상태로 유지해야 하며, 중지된 동안 서비스 백엔드는 작업을 대신 보관하지 않고 `503 AI_GATEWAY_UNAVAILABLE`과 직접 입력 경로를 제공합니다.
 
 ### 2.1 모델별 역할과 호출 조건
 
@@ -67,11 +70,12 @@ AI Model API는 외부 사용자에게 직접 공개하지 않습니다. 인증,
 | --- | --- | --- | --- |
 | 1 | MobileNetV3-Small | `RECEIPT`, `PRODUCT`, `OTHER` 입력 유형 판별 | 판독 가능한 모든 이미지 |
 | 2 | PP-OCRv5 모바일 검출·한국어 모바일 인식 | 문자, 신뢰도와 좌표 추출 | 영수증 및 글자가 있는 포장 제품 |
-| 3 | 바코드와 승인된 상품·별칭·비식품 보조 사전 | 표준 상품명, 식품 여부, 카테고리와 기본 용량 확정 | 바코드 또는 OCR 후보가 있는 경우 |
-| 4 | Ollama `gemma4:e2b` (`5.1B`, `Q4_K_M`) | 사전에 없는 OCR 상품행의 식품 여부와 카테고리 후보 제안 | 사전으로 확정할 수 없는 영수증 후보만 |
-| 5 | 결정 규칙 | 원문 일치, 중복, 필수값, 날짜와 상태 검증 | 모든 자체 분석 결과 |
+| 3 | 키워드 규칙과 PostgreSQL 상품 카탈로그·별칭(정확 일치 → `pg_trgm` 유사도) | 표준 상품명, 식품 여부, 카테고리 확정 | OCR 후보가 있는 경우. 바코드 조회는 보류 |
+| 4 | YOLO-World `yolov8s-worldv2` | 실물 사진의 포장 상품 영역 분리. 상품명·카테고리는 확정하지 않음 | 실물 사진(`PRODUCT`) |
+| 5 | Ollama `gemma4:e2b` (`5.1B`, `Q4_K_M`) | 영수증: 규칙·카탈로그로 못 정한 상품행의 식품 여부·카테고리 제안. 실물: 상품 영역 이미지와 OCR 힌트로 상품명·카테고리 판별 | 영수증 미확정 행, 실물 사진 |
+| 6 | 결정 규칙 | 원문 일치, 비식품, 중복, 필수값, 날짜와 상태 검증 | 모든 자체 분석 결과 |
 
-Gemma는 OCR에 없는 상품명을 새로 만들거나 최종 상품명을 자유롭게 요약하지 않습니다. OCR 원문 중 후보를 선택하는 역할로 제한하고, 최종 표준화 근거가 부족하면 `NEEDS_REVIEW`로 반환합니다.
+영수증에서 Gemma는 OCR에 없는 상품을 만들지 않습니다. 모델이 고른 줄 번호가 실제 입력 줄이고 원문과 글자가 겹칠 때만 인정하며, 응답의 `name.value`는 모델 이름이 아니라 OCR 상품명으로 채웁니다. 모델·카탈로그가 정한 표준 이름은 `name.normalizedValue`로만 전달합니다. 실물 사진은 비전 모델이 이미지에서 직접 읽은 이름을 `name.value`로 쓰고 출처를 `VISION`으로 표시합니다.
 
 입력 유형의 `OTHER`는 메뉴판·문서·사람 사진처럼 분석 대상이 아닌 이미지를 뜻합니다. 식재료 카테고리는 ERD의 `VEGETABLE`, `FRUIT`, `MEAT`, `SEAFOOD`, `DAIRY`, `TOFU_BEAN`, `GRAIN_NOODLE`, `PROCESSED`, `SEASONING`, `BEVERAGE`, `ETC`만 반환합니다. 따라서 입력 유형의 `OTHER`와 식재료 카테고리의 `ETC`를 서로 바꾸어 사용하지 않습니다.
 
@@ -83,7 +87,7 @@ Gemma는 OCR에 없는 상품명을 새로 만들거나 최종 상품명을 자�
 | --- | --- | --- |
 | `name.value` | `ingredients.name` | 사용자 확인 전에는 임시 후보이며 최대 100자로 검증 |
 | `category.value` | `ingredients.category` | ERD의 11개 코드만 허용 |
-| `storageType.value` | `ingredients.storage_type` | `REFRIGERATED` 또는 `FROZEN`; 기본 제안은 `BUSINESS_RULE` 출처로 표시 |
+| `storageType` | `ingredients.storage_type` | 문자열 `REFRIGERATED` 또는 `FROZEN`. 카테고리 기본 규칙으로 제안(`MEAT`·`SEAFOOD`는 `FROZEN`) |
 | `measureType` | `ingredients.measure_type` | `COUNT` 또는 `WEIGHT` |
 | `quantity.value` | `ingredients.quantity` | `COUNT`일 때만 1~100 정수, `WEIGHT`일 때 `null` |
 | `weight.value` | `ingredients.weight_value` | `WEIGHT`일 때만 양수, `COUNT`일 때 `null` |
@@ -91,19 +95,7 @@ Gemma는 OCR에 없는 상품명을 새로 만들거나 최종 상품명을 자�
 | `expiration.date` | `ingredients.expiration_date` | 재고 저장 시 필수. AI가 확정하지 못하면 사용자가 날짜를 입력해야 저장 가능 |
 | `image.objectKey` | `ingredients.ingredient_image_key` | 사용자 확정 후 서비스가 필요할 때 복사·연결하며 최대 512자로 검증 |
 
-백엔드 MySQL ERD에는 분석 작업·피드백·상품·별칭·보관기간 테이블이 없습니다. 분석 작업·결과는 FastAPI 메모리에만 두고, AI PostgreSQL에는 레시피 원본을 저장합니다. 레시피 검색 공급자는 식품안전나라, TheMealDB, Tavily 순서로 정했지만 AI PostgreSQL의 물리 테이블 명세와 보조 자료의 저장 위치는 아직 확정하지 않았으므로 이 문서에서 임의로 정의하지 않습니다. 또한 백엔드 ERD에는 알레르기·비선호·취향 테이블도 없으므로 추천 API는 호출자가 전달한 제외 재료만 적용합니다.
-
-### 2.3 현재 검증 상태가 API에 미치는 영향
-
-2단계의 외부 영수증 21장 최초 평가에서는 상품행 정밀도 95.6%, 재현율 81.1%, 종합점수 87.8%였으며, OCR부터 후처리까지 전체 95% 완료시간은 18.44초였습니다. 이후 세 번 반복한 현재 기준은 정밀도 95.1%, 재현율 73.6%, 종합점수 83.0%입니다. 반복 실험은 기존 OCR 결과를 사용한 후처리 비교이며, 후처리만의 95% 완료시간은 약 11.9~15.7초입니다. 이를 최초 실험의 전체 처리시간이나 실제 EC2 측정값으로 해석하지 않습니다. 정확도 목표인 재현율·종합점수 90%에 미달하고, 최초 실험의 전체 처리시간도 긴 영수증 목표 12초를 넘었으므로 현재 파이프라인에서 `RECOGNIZED` 후보 범위를 확대하지 않습니다. 어떤 상태든 사용자 확인 전에는 재고에 저장하지 않습니다.
-
-따라서 API는 다음 원칙을 지킵니다.
-
-- 모델 출력만으로 재고를 바로 저장하지 않고 항상 결과 확인 단계를 거칩니다.
-- 긴 영수증, 상품행 누락 가능성, 비식품 후보, 깨진 상품명은 `NEEDS_REVIEW`로 반환합니다.
-- `RECOGNIZED`는 별도 촬영 평가 자료와 실제 EC2 측정에서 승인 기준을 통과한 경로에만 허용합니다.
-- `modelTrace`에 파이프라인·모델·정책·상품 사전 버전을 남깁니다.
-- 처리시간을 넘긴 작업은 무한 재시도하지 않고 사용자 확인 또는 직접 입력으로 전환합니다.
+백엔드 MySQL ERD에는 분석 작업·피드백·상품·별칭·보관기간 테이블이 없습니다. 분석 작업·결과는 FastAPI 메모리에만 둡니다. 상품 카탈로그(식품안전나라 가공식품 DB 기반 약 23.8만 건과 큐레이션 항목)·별칭·보관기간 규칙(식약처 소비기한 참고값, USDA FoodKeeper)은 AI PostgreSQL `receipt_ai` 스키마에 있고, 스키마는 AI 레포 `fastapi/database/migrations`가 기준입니다. 레시피 원본 테이블은 아직 만들지 않았습니다. 또한 백엔드 ERD에는 알레르기·비선호·취향 테이블도 없으므로 추천 API는 호출자가 전달한 제외 재료만 적용합니다.
 
 ## 3. 상태와 근거 설계
 
@@ -112,7 +104,7 @@ Gemma는 OCR에 없는 상품명을 새로 만들거나 최종 상품명을 자�
 | API 값 | 사용자 표시 | 결정 기준 | 사용자 행동 |
 | --- | --- | --- | --- |
 | `RECOGNIZED` | 표시 없음 | 이미지에서 필수값을 직접 확인했고 검증 규칙을 통과함 | 결과를 그대로 등록하거나 수정 |
-| `UNRECOGNIZED` | 미인식 | 입력 유형 또는 식재료를 식별할 근거를 찾지 못함 | 다시 촬영하거나 직접 입력 |
+| `UNRECOGNIZED` | 미인식 | 입력 유형 또는 식재료를 식별할 근거를 찾지 못함. 현재 구현은 이 항목을 만들지 않고 `documentType=OTHER`와 빈 `items`로 반환 | 다시 촬영하거나 직접 입력 |
 | `NEEDS_REVIEW` | 확인 필요 | 일부 값 누락, 낮은 화질, 모델 간 충돌, 비정상 날짜 등으로 자동 확정할 수 없음 | 표시된 필드를 확인·수정 |
 | `AI_ESTIMATED` | AI 예상 | 식재료는 식별했지만 날짜가 이미지에 없어 승인된 보관기간 자료로 기간을 추정함 | 추정 근거를 보고 날짜를 입력·확정 |
 
@@ -124,7 +116,9 @@ Gemma는 OCR에 없는 상품명을 새로 만들거나 최종 상품명을 자�
 UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
 ```
 
-예를 들어 우유는 식별했지만 소비기한이 보이지 않고 이미지도 심하게 흐리다면 `AI_ESTIMATED`가 아니라 `NEEDS_REVIEW`를 반환합니다. 품질 문제를 감춘 채 추정값을 제공하지 않기 위함입니다.
+예를 들어 우유는 식별했지만 소비기한이 보이지 않고 이미지도 심하게 흐리다면 `AI_ESTIMATED`가 아니라 `NEEDS_REVIEW`를 반환합니다. 품질 문제를 감춘 채 추정값을 제공하지 않기 위함입니다. 카탈로그 유사도(`CATALOG_FUZZY`)로만 카테고리를 정한 항목도 `NEEDS_REVIEW`입니다.
+
+예외로, 실물 사진에서 비전 모델이 상품을 직접 식별한 항목은 포장 글자의 OCR 신뢰도가 낮다는 이유(`LOW_OCR_CONFIDENCE`)만으로 `NEEDS_REVIEW`로 내리지 않습니다. 이 경우 OCR 신뢰도는 상품 판정 근거가 아니기 때문입니다. 흐림·글자 없음 등 다른 품질 문제는 그대로 `NEEDS_REVIEW`로 처리합니다.
 
 ### 3.3 필드별 출처
 
@@ -136,7 +130,8 @@ UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
 | `VISION` | 실물 형태 또는 패키지 특징으로 인식함 |
 | `BARCODE` | 바코드와 상품 DB로 확인함 |
 | `RECEIPT_LINE` | 영수증 상품 행에서 읽음 |
-| `CATALOG` | 승인된 상품·별칭 보조 자료에서 확인함 |
+| `CATALOG` | 승인된 상품·별칭 보조 자료에서 정확히 일치함 |
+| `CATALOG_FUZZY` | 정확 일치가 없어 상품 카탈로그 유사도(`pg_trgm`)로 근접 매칭함. 신뢰도를 유사도 값으로 낮추고 `NEEDS_REVIEW`로 처리 |
 | `MODEL_INFERENCE` | 이미지 또는 OCR 근거를 바탕으로 모델이 후보를 제안함 |
 | `BUSINESS_RULE` | 서비스의 명시적인 기본 규칙으로 채움 |
 | `KNOWLEDGE_ESTIMATE` | 승인된 보관기간 보조 자료에서 추정함 |
@@ -159,8 +154,10 @@ UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
 - 대소문자와 공백 차이는 정규화하지만 원문은 `evidenceText`에 보관합니다.
 - 단위 없는 숫자를 용량으로 추정하지 않습니다.
 - `kg ↔ g`, `L ↔ ml` 이외의 밀도 기반 환산은 하지 않습니다.
-- 현재 ERD는 한 재고 행에서 개수와 중량을 동시에 저장하지 않습니다. `2개입 500g`은 총량이 분명하면 `measureType=WEIGHT`, `quantity=null`, `weight.value=500`, `weight.unit=G` 후보로 만들고 `2개입`은 `evidenceText`에 남깁니다.
-- 개수 관리가 더 적절하다고 사용자가 선택하면 `measureType=COUNT`, `quantity=2`, `weight=null`, `weight.unit=NONE`으로 확정합니다. AI가 두 표현 중 하나를 임의로 확정하지 않도록 최초 후보는 `NEEDS_REVIEW`로 처리합니다.
+- 상품명이나 포장에 용량(`g`, `kg`, `ml`, `L`)이 보이면 개수 표기보다 용량을 우선해 `measureType=WEIGHT`로 만듭니다. `2개입 500g`은 `weight.value=500`, `weight.unit=G` 후보가 되고 `2개입`을 포함한 원문은 `name.evidenceText`에 남습니다. 별도로 `NEEDS_REVIEW`를 강제하지는 않습니다.
+- 영수증 수량 열에서 구매 개수를 읽은 경우 `WEIGHT` 항목에도 `quantity`에 그 구매 개수를 함께 담습니다(예: 우유 1L 2개 → `WEIGHT 1000 ML` + `quantity.value=2`). ERD는 한 행에 개수와 중량을 동시에 저장하지 않으므로, 재고 저장 시 백엔드가 `measureType`에 맞는 값만 저장하거나 구매 개수만큼 행을 나눕니다.
+- 용량이 없고 개수(`개`, `개입`, `EA`)나 수량 열 값만 있으면 `COUNT`, 둘 다 없으면 `COUNT 1`을 `BUSINESS_RULE` 출처로 제안합니다.
+- 사용자가 확인 화면에서 개수 관리로 바꾸면 `measureType=COUNT`, `quantity=2`, `weight=null`, `weight.unit=NONE`으로 확정합니다.
 
 ## 4. 엔드포인트 목록
 
@@ -170,10 +167,14 @@ UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
 | --- | --- | --- |
 | `POST` | `/ai/v1/analyses` | 이미지 분석 작업 생성 |
 | `GET` | `/ai/v1/analyses/{analysisId}` | 작업 상태와 분석 결과 조회 |
-| `POST` | `/ai/v1/analyses/{analysisId}/feedback` | 사용자 확정값 전달. 영속 저장소·보관정책 승인 전에는 활성화하지 않음 |
-| `POST` | `/ai/v1/recipe-recommendations` | ERD 형식의 재고와 호출자가 전달한 제외 재료를 이용해 레시피 추천 |
-| `GET` | `/ai/v1/recipe-sync/changes` | 백엔드가 AI PostgreSQL의 변경 레시피를 커서 기반으로 조회 |
-| `GET` | `/ai/v1/models/status` | 배포 모델 버전과 서비스 준비 상태 확인 |
+| `POST` | `/ai/v1/analyses/{analysisId}/feedback` | 사용자 확정값 전달. 영속 저장소·보관정책 승인 전에는 활성화하지 않음(미구현) |
+| `POST` | `/ai/v1/recipe-recommendations` | ERD 형식의 재고와 호출자가 전달한 제외 재료를 이용해 레시피 추천(미구현, 이후 단계) |
+| `GET` | `/ai/v1/recipe-sync/changes` | 백엔드가 AI PostgreSQL의 변경 레시피를 커서 기반으로 조회(미구현, 이후 단계) |
+| `GET` | `/ai/v1/models/status` | 모델 준비 여부와 큐 상태 확인 |
+| `GET` | `/health/live` | 프로세스 생존 확인. 인증 없음 |
+| `GET` | `/health/ready` | 모델 포함 준비 상태. 준비되면 `200`, 아니면 `503` |
+
+`/health/live`를 제외한 모든 엔드포인트는 `X-Internal-API-Key` 헤더로 서비스 간 인증을 합니다. 개발 환경에서만 `ENABLE_TEST_PAGE=true`로 인증 없는 `/test` 업로드 화면을 열 수 있으며, 운영(`APP_ENV=production`)에서는 이 설정이면 서버가 시작되지 않습니다.
 
 이미지는 AI API에 Base64로 직접 전달하지 않습니다. 서비스 백엔드가 접근 시간이 제한된 저장소 참조를 전달하여 요청 크기와 메모리 사용량을 줄입니다.
 
@@ -185,13 +186,13 @@ UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
   "status": "COMPLETED",
   "result": {},
   "error": null,
-  "completedAt": "2026-09-09T14:30:00+09:00"
+  "completedAt": "2026-09-09T05:30:00Z"
 }
 ```
 
 `status=COMPLETED`이면 `result`는 GET 완료 응답의 분석 결과와 같고 `error`는 `null`입니다. `status=FAILED`이면 `result=null`이고 GET 실패 응답과 같은 `error`를 전달합니다. 콜백은 제한된 횟수만 재시도하며 GET은 정상 폴링이 아니라 콜백 누락 확인용으로 사용합니다. 재시도 상태가 메모리에 있으므로 AI 프로세스 재시작 이후 전달은 보장하지 않습니다.
 
-백엔드가 콜백을 정상 반영하면 HTTP `2xx`를 반환합니다. 타임아웃·`429`·`5xx`는 재시도 대상으로 보고, 인증 실패·요청 형식 오류는 재시도하지 않고 운영 경고를 남깁니다. 서비스 간 인증 방식, timeout과 최대 재시도 횟수는 배포 전 부하·장애 시험으로 확정합니다.
+백엔드가 콜백을 정상 반영하면 HTTP `2xx`를 반환합니다. 타임아웃·`429`·`500`·`502`·`503`·`504`는 재시도 대상으로 보고, 그 밖의 응답은 재시도하지 않고 운영 경고를 남깁니다. 현재 설정은 `X-Internal-API-Key: CALLBACK_API_KEY` 헤더, 요청당 timeout 5초, 최대 3회 시도(0.25초·0.5초 대기)입니다. 콜백 전달 실패는 분석 결과를 `FAILED`로 바꾸지 않습니다.
 
 백엔드는 분석 접수 시 `analysisId`와 자기 사용자 요청의 관계를 백엔드 소유 임시 상태에 보관해야 합니다. 이 저장 방식과 TTL은 현재 백엔드 ERD에 없으므로 백엔드 팀이 별도로 확정합니다. 예상 완료 제한시간이 지나도록 콜백을 받지 못한 작업에만 GET 확인을 시작하고, 설정된 횟수만 조회한 뒤 재요청 또는 직접 입력으로 종료합니다. 완료 제한시간과 확인 횟수는 실제 95%·99% 완료시간을 측정한 뒤 정하며 무기한 폴링하지 않습니다.
 
@@ -208,7 +209,7 @@ UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
   "requestId": "req_01JEXAMPLE",
   "image": {
     "objectKey": "uploads/user-scope/2026/08/31/image-001.webp",
-    "sha256": "72d88f..."
+    "sha256": "72d88f091e4062e4f02c8fcbb0fd30b27a657e3250f574d9050875caa10f3260"
   },
   "inputHint": "AUTO",
   "locale": "ko-KR",
@@ -221,9 +222,37 @@ UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
 | `requestId` | Y | 중복 요청 방지를 위한 서비스 요청 ID |
 | `image.objectKey` | Y | 서비스가 발급하고 소유권을 확인한 S3 객체 키. 버킷은 서버 설정으로 고정 |
 | `image.sha256` | Y | 중복 분석 캐시와 무결성 확인. 클라이언트 값은 참고값이며 서비스가 업로드 객체에서 다시 계산·검증 |
-| `inputHint` | Y | `AUTO`, `RECEIPT`, `PRODUCT` 중 하나. 기본은 `AUTO` |
-| `locale` | Y | OCR 언어 및 날짜 형식 해석에 사용 |
-| `timezone` | Y | 날짜 검증 기준 시간대 |
+| `inputHint` | N | `AUTO`, `RECEIPT`, `PRODUCT` 중 하나. 생략하면 `AUTO` |
+| `locale` | N | OCR 언어 및 날짜 형식 해석에 사용. 생략하면 `ko-KR` |
+| `timezone` | N | 날짜 검증 기준 시간대. 생략하면 `Asia/Seoul` |
+
+#### SHA-256 생성과 검증
+
+`image.sha256`은 `.env`에 넣는 고정 설정값이나 API 비밀키가 아닙니다. 이미지 파일마다 실제
+바이트를 SHA-256으로 계산한 64자리 16진수 문자열입니다. 이미지가 달라지면 이 값도 달라집니다.
+
+```python
+import hashlib
+
+sha256 = hashlib.sha256(image_bytes).hexdigest()
+```
+
+업로드를 담당하는 서비스 백엔드는 S3 업로드가 완료된 뒤 실제 객체의 바이트를 기준으로 해시를
+계산하거나, 서버가 검증한 업로드 해시를 확정해 `objectKey`와 함께 AI API에 전달합니다. PWA가
+계산한 값을 전달할 수는 있지만 백엔드가 검증하지 않은 클라이언트 값을 그대로 신뢰하지 않습니다.
+
+원격 추론에서는 EC2 FastAPI가 Worker에 서명 URL과 같은 SHA-256을 전달합니다. Worker는 URL에서
+받은 이미지 바이트의 SHA-256을 다시 계산해 요청값과 비교하고, 다르면 분석하지 않고
+`INVALID_REQUEST`로 종료합니다. 이를 통해 업로드 후 객체 교체, 잘못된 URL·객체 키, 불완전한
+다운로드로 EC2와 Worker가 서로 다른 이미지를 분석하는 상황을 막습니다.
+
+```text
+X-Internal-API-Key / X-Worker-API-Key → 호출 권한 확인
+S3 서명 URL                              → 제한된 시간 동안 이미지 읽기 허용
+image.sha256                             → 내려받은 이미지 내용의 무결성 확인
+```
+
+따라서 SHA-256은 API 키를 대신하지 않고 외부에 노출돼도 인증 권한을 주지 않습니다.
 
 #### 응답
 
@@ -238,108 +267,200 @@ UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
 
 성공 시 HTTP `202 Accepted`를 반환합니다.
 
-접수 전에 서비스는 로그인 사용자에게 발급한 업로드 경로인지, 허용된 버킷·파일 형식·크기인지, 객체가 실제로 존재하는지를 확인합니다. `sha256`은 PWA가 보낸 값을 그대로 신뢰하지 않고 업로드 완료 시 서버 또는 저장소 검증 절차에서 얻은 값과 대조합니다. 검증된 객체 키와 해시만 분석 작업에 고정하여 다른 사용자의 객체 키 대입과 업로드 후 파일 교체를 막습니다.
+처음 접수한 요청은 일반적으로 `status=QUEUED`, `pollAfterMs=1000`입니다. 동일한 `requestId`와
+동일한 요청 내용을 다시 보내면 새 작업을 만들지 않고 기존 작업을 반환하므로 `status`가
+`QUEUED`, `PROCESSING`, `COMPLETED`, `FAILED` 중 하나일 수 있습니다. 기존 작업이 이미
+`COMPLETED` 또는 `FAILED`이면 `pollAfterMs=0`입니다.
+
+AI 서버는 접수 단계에서 요청 형식·인증·멱등성만 검사하고 이미지를 열지 않습니다. 객체 존재 여부, 크기(15MB)·해상도(4천만 픽셀) 제한, 형식(JPEG·PNG·WebP), `sha256` 일치는 분석 중 Worker(로컬 모드에서는 FastAPI)가 이미지를 내려받은 뒤 검사하며, 위반하면 HTTP 오류가 아니라 `FAILED` 결과로 기록합니다. 따라서 접수 전에 서비스는 로그인 사용자에게 발급한 업로드 경로인지, 허용된 버킷·파일 형식·크기인지, 객체가 실제로 존재하는지를 확인합니다. `sha256`은 PWA가 보낸 값을 그대로 신뢰하지 않고 업로드 완료 시 서버 또는 저장소 검증 절차에서 얻은 값과 대조합니다. 검증된 객체 키와 해시만 분석 작업에 고정하여 다른 사용자의 객체 키 대입과 업로드 후 파일 교체를 막습니다.
 
 내부 단계는 `QUEUED`, `CLASSIFYING`, `EXTRACTING`, `ENRICHING`, `VALIDATING`으로 추적합니다. PWA에는 내부 모델 이름을 노출하지 않습니다. 인메모리 큐에서 기다릴 때는 `QUEUED`, 소비자가 가져간 뒤에는 `PROCESSING`, 종료 후에는 `COMPLETED` 또는 `FAILED`로 보여줍니다. 별도 메시지 재전달이나 영속 단계 점유는 없으며 한 작업은 소비자 하나가 순서대로 처리합니다.
 
-`analysisId`, `requestId` 멱등성, 상태와 완료 결과의 유효 범위는 현재 FastAPI 프로세스 수명으로 제한됩니다. 재시작 뒤에는 기존 ID 조회가 `404 ANALYSIS_NOT_FOUND`가 될 수 있으며, 서비스 백엔드는 새 요청으로 다시 접수하거나 직접 입력을 제공합니다. 완료 결과의 TTL과 최대 보관 건수는 메모리 측정 전까지 숫자를 임의로 정하지 않습니다.
+`analysisId`, `requestId` 멱등성, 상태와 완료 결과의 유효 범위는 현재 FastAPI 프로세스 수명으로 제한됩니다. 재시작 뒤에는 기존 ID 조회가 `404 ANALYSIS_NOT_FOUND`가 될 수 있으며, 서비스 백엔드는 새 요청으로 다시 접수하거나 직접 입력을 제공합니다. 완료 결과는 완료 후 1시간(`ANALYSIS_RESULT_TTL_SECONDS=3600`) 동안 보관하며, 전체 1,000건(`ANALYSIS_RESULT_MAX_ENTRIES`)을 넘으면 오래된 완료 결과부터 지웁니다. 지운 뒤 조회하면 `404 ANALYSIS_NOT_FOUND`입니다.
 
 ### 5.2 분석 결과 조회
 
 `GET /ai/v1/analyses/{analysisId}`
 
-아래 응답은 계약을 설명하기 위한 예시입니다. 현재 모델이 `RECOGNIZED` 후보 승인 기준을 통과했다는 실측 결과가 아닙니다. 실제 운영에서 `RECOGNIZED`는 2.3절의 승인 조건을 충족한 경로에만 허용하며, 사용자 확인 없이 재고에 저장하지 않습니다.
+이 절의 응답 형식은 AI 레포 `fastapi/app/schemas.py`의 `AnalysisView`를 기준으로 합니다. 2026-10-08에 실제 구현 응답과 맞췄으며, 백엔드는 이 형식으로 연동합니다.
 
-#### 성공 예시: 실물 사진
+#### 최상위 필드
 
-```json
-{
-  "analysisId": "ana_01JEXAMPLE",
-  "status": "COMPLETED",
-  "documentType": {"value": "PRODUCT", "confidence": 0.98},
-  "imageQuality": {"score": 0.91, "issues": []},
-  "items": [
-    {
-      "itemId": "item_001",
-      "displayStatus": "RECOGNIZED",
-      "name": {
-        "value": "서울우유 나100%",
-        "normalizedValue": "우유",
-        "source": "VISION",
-        "confidence": 0.94
-      },
-      "category": {"value": "DAIRY", "source": "CATALOG", "confidence": 0.99},
-      "storageType": {"value": "REFRIGERATED", "source": "BUSINESS_RULE", "confidence": 1.0},
-      "measureType": "WEIGHT",
-      "quantity": null,
-      "weight": {
-        "value": 1000,
-        "unit": "ML",
-        "source": "OCR",
-        "confidence": 0.96,
-        "evidenceText": "1 L"
-      },
-      "expiration": {
-        "date": "2026-09-07",
-        "dateType": "USE_BY",
-        "source": "OCR",
-        "confidence": 0.93,
-        "evidenceText": "소비기한 26.09.07"
-      },
-      "reviewReasons": []
-    }
-  ],
-  "modelTrace": {
-      "pipelineVersion": "image-analysis-1.0.0",
-      "classifierVersion": "doc-classifier-0.3.0",
-      "ocrVersion": "pp-ocrv5-korean-mobile-1.0.0",
-      "normalizerVersion": "food-normalizer-0.3.0",
-      "dictionaryVersion": "product-dictionary-0.2.0",
-      "policyVersion": "confidence-policy-1.0.0"
-  }
-}
-```
+| 필드 | 형식 | 설명 |
+| --- | --- | --- |
+| `analysisId` | string | 접수 시 발급한 분석 ID |
+| `status` | `QUEUED` \| `PROCESSING` \| `COMPLETED` \| `FAILED` | 공개 작업 상태 |
+| `stage` | `QUEUED` \| `CLASSIFYING` \| `EXTRACTING` \| `ENRICHING` \| `VALIDATING` \| `COMPLETED` \| `FAILED` | 내부 처리 단계. 화면에는 `status`만 사용 |
+| `submittedAt`, `startedAt`, `completedAt` | ISO-8601 UTC(`Z`) 또는 `null` | 접수·처리 시작·종료 시각 |
+| `result` | object 또는 `null` | `COMPLETED`일 때만 분석 결과. 완료 콜백의 `result`와 같은 객체 |
+| `error` | object 또는 `null` | `FAILED`일 때만 `code`, `message`, `retryable`, `retryAfterMs` |
 
-#### 성공 예시: 영수증과 AI 예상
+#### `result` 필드
+
+| 필드 | 설명 |
+| --- | --- |
+| `documentType` | `{value, confidence}`. `value`는 `RECEIPT`, `PRODUCT`, `OTHER`. `OTHER`이면 `items`는 빈 배열 |
+| `imageQuality` | `{score, issues}`. `issues`는 `LOW_OCR_CONFIDENCE`, `NO_TEXT` |
+| `items[]` | 재고 후보 목록. 아래 항목 필드 참고 |
+| `modelTrace` | `pipelineVersion`, `classifierVersion`, `ocrVersion`, `llmModel`, `normalizerVersion`, `policyVersion` |
+
+#### 항목(`items[]`) 필드
+
+| 필드 | 설명 |
+| --- | --- |
+| `itemId` | 분석 안에서만 유일한 ID(`item_001`부터) |
+| `displayStatus` | 현재 구현은 `NEEDS_REVIEW` 또는 `AI_ESTIMATED`만 반환 |
+| `name` | `{value, normalizedValue, source, confidence, evidenceText}`. 아래 상품명 규칙 참고 |
+| `category` | `{value, source, confidence}`. `source`는 `BUSINESS_RULE`, `CATALOG`, `CATALOG_FUZZY`, `MODEL_INFERENCE` |
+| `storageType` | **문자열** `REFRIGERATED` 또는 `FROZEN`. 카테고리 기본 규칙(`MEAT`·`SEAFOOD`는 `FROZEN`)으로 채움 |
+| `measureType` | `COUNT` 또는 `WEIGHT` |
+| `quantity` | `{value, source, confidence}` 또는 `null`. `COUNT`는 항상 있고, `WEIGHT`는 영수증 수량 열을 읽은 경우에만 구매 개수로 채움(3.4절) |
+| `weight` | `{value, unit, source, confidence, evidenceText}`. `COUNT`이면 `value=null`, `unit=NONE` |
+| `expiration` | `{date, dateType, source, confidence, evidenceText, estimatedRange, assumptions, evidenceIds}`. 모든 키가 항상 존재 |
+| `reviewReasons` | 사용자에게 보여줄 확인 사유 문자열 배열 |
+
+`expiration.dateType`은 `USE_BY`(이미지에 표시된 소비기한·유통기한, `date` 채움), `ESTIMATED_CONSUMPTION_WINDOW`(보관기간 규칙 추정, `date=null`, `estimatedRange` 채움), `UNKNOWN`(근거 없음) 중 하나입니다.
+
+#### 상품명 규칙
+
+| 필드 | 영수증 | 실물 사진 |
+| --- | --- | --- |
+| `name.value` | OCR 상품명에서 행번호·가격·용량·기호만 뗀 이름. Gemma·카탈로그 이름으로 덮어쓰지 않음 | 비전 모델·카탈로그가 정한 상품명 |
+| `name.normalizedValue` | 카탈로그 표준명 또는 Gemma가 제안한 정규화 이름 | `value`와 같음 |
+| `name.evidenceText` | OCR 원문 | 해당 OCR 줄 또는 모델 생성 줄 |
+| `name.source` | `RECEIPT_LINE` | `VISION`, `OCR`, `CATALOG`, `CATALOG_FUZZY` |
+
+예를 들어 Gemma가 `불향차돌떡볶이`를 `떡볶이`로 줄여 반환해도 `name.value`는 `불향차돌떡볶이`, `name.normalizedValue`는 `떡볶이`입니다. 재고 등록 화면의 기본 이름은 `name.value`를 사용합니다.
+
+#### 완료 예시: 영수증
+
+아래 예시는 계약 설명용이며 실제 코드 스키마로 생성했습니다.
 
 ```json
 {
   "analysisId": "ana_02JEXAMPLE",
   "status": "COMPLETED",
-  "documentType": {"value": "RECEIPT", "confidence": 0.97},
-  "items": [
-    {
-      "itemId": "item_101",
-      "displayStatus": "AI_ESTIMATED",
-      "name": {
-        "value": "친환경 애호박",
-        "normalizedValue": "애호박",
-        "source": "RECEIPT_LINE",
-        "confidence": 0.92
+  "stage": "COMPLETED",
+  "submittedAt": "2026-10-07T23:45:48.270945Z",
+  "startedAt": "2026-10-07T23:45:48.271096Z",
+  "completedAt": "2026-10-07T23:45:51.274497Z",
+  "result": {
+    "documentType": {"value": "RECEIPT", "confidence": 0.79},
+    "imageQuality": {"score": 0.987, "issues": []},
+    "items": [
+      {
+        "itemId": "item_001",
+        "displayStatus": "AI_ESTIMATED",
+        "name": {
+          "value": "서울우유",
+          "normalizedValue": "서울우유",
+          "source": "RECEIPT_LINE",
+          "confidence": 0.96,
+          "evidenceText": "서울우유 1L"
+        },
+        "category": {"value": "DAIRY", "source": "BUSINESS_RULE", "confidence": 0.96},
+        "storageType": "REFRIGERATED",
+        "measureType": "WEIGHT",
+        "quantity": {"value": 2, "source": "OCR", "confidence": 0.96},
+        "weight": {"value": 1000.0, "unit": "ML", "source": "OCR", "confidence": 0.96, "evidenceText": "1L"},
+        "expiration": {
+          "date": null,
+          "dateType": "ESTIMATED_CONSUMPTION_WINDOW",
+          "source": "KNOWLEDGE_ESTIMATE",
+          "confidence": 0.5,
+          "evidenceText": null,
+          "estimatedRange": {"from": "2026-10-15", "to": "2026-10-31"},
+          "assumptions": [
+            "영수증에서 확인한 구매일 2026-10-07",
+            "보관 가능 기간 8~24일 적용",
+            "보관 방식: REFRIGERATED",
+            "포장 개봉 여부 확인 안 됨"
+          ],
+          "evidenceIds": ["shelf-life-rule-31"]
+        },
+        "reviewReasons": [
+          "현재 영수증 모델은 사용자 확인이 필요합니다.",
+          "영수증에서 확정 가능한 소비기한을 찾지 못했습니다.",
+          "표시된 소비기한이 없어 보관 조건을 기준으로 예상했습니다. 출처: 식약처 소비기한 참고값(강화우유·유당분해우유 대리 적용, 흰우유 자체 기준 없음)"
+        ]
       },
-      "category": {"value": "VEGETABLE", "source": "CATALOG", "confidence": 0.98},
-      "storageType": {"value": "REFRIGERATED", "source": "BUSINESS_RULE", "confidence": 1.0},
-      "measureType": "COUNT",
-      "quantity": {"value": 1, "source": "BUSINESS_RULE", "confidence": 0.76},
-      "weight": {"value": null, "unit": "NONE", "source": "BUSINESS_RULE", "confidence": 1.0},
-      "expiration": {
-        "date": null,
-        "estimatedRange": {"from": "2026-09-03", "to": "2026-09-07"},
-        "dateType": "ESTIMATED_CONSUMPTION_WINDOW",
-        "source": "KNOWLEDGE_ESTIMATE",
-        "confidence": 0.68,
-        "assumptions": ["구매일 2026-08-31", "냉장 보관", "미절단 상태"],
-        "evidenceIds": ["storage-guide-vegetable-014"]
-      },
-      "reviewReasons": ["표시된 소비기한이 없어 보관 조건을 기준으로 예상했습니다."]
+      {
+        "itemId": "item_002",
+        "displayStatus": "NEEDS_REVIEW",
+        "name": {
+          "value": "친환경 애호박",
+          "normalizedValue": "친환경 애호박",
+          "source": "RECEIPT_LINE",
+          "confidence": 0.94,
+          "evidenceText": "친환경 애호박"
+        },
+        "category": {"value": "VEGETABLE", "source": "BUSINESS_RULE", "confidence": 0.94},
+        "storageType": "REFRIGERATED",
+        "measureType": "COUNT",
+        "quantity": {"value": 1, "source": "OCR", "confidence": 0.94},
+        "weight": {"value": null, "unit": "NONE", "source": "BUSINESS_RULE", "confidence": 1.0, "evidenceText": "영수증 수량 열: 1"},
+        "expiration": {
+          "date": null,
+          "dateType": "UNKNOWN",
+          "source": null,
+          "confidence": null,
+          "evidenceText": null,
+          "estimatedRange": null,
+          "assumptions": [],
+          "evidenceIds": []
+        },
+        "reviewReasons": [
+          "현재 영수증 모델은 사용자 확인이 필요합니다.",
+          "영수증에서 확정 가능한 소비기한을 찾지 못했습니다."
+        ]
+      }
+    ],
+    "modelTrace": {
+      "pipelineVersion": "receipt-analysis-0.1.0",
+      "classifierVersion": "mobilenetv3-small-input-type-v1",
+      "ocrVersion": "pp-ocrv5-korean-mobile",
+      "llmModel": "gemma4:e2b",
+      "normalizerVersion": "receipt-normalizer-0.1.0",
+      "policyVersion": "receipt-policy-0.1.0"
     }
-  ]
+  },
+  "error": null
+}
+```
+
+#### 실물 사진
+
+실물 사진은 `result.documentType.value=PRODUCT`이며 항목 형식은 영수증과 같습니다. 한 사진에서 여러 포장이 검출되면 여러 항목을 반환합니다. 이미지에 보이는 소비기한 날짜는 상품이 하나만 검출됐을 때만 그 항목에 연결하고, 여러 상품이면 어느 상품의 날짜인지 알 수 없어 연결하지 않습니다. 구매일을 알 수 없으므로 보관기간 추정은 항상 분석일 기준이며 신뢰도 0.35입니다.
+
+#### 처리 중·실패 예시
+
+```json
+{"analysisId": "ana_03JEXAMPLE", "status": "PROCESSING", "stage": "EXTRACTING", "submittedAt": "2026-10-07T23:45:48Z", "startedAt": "2026-10-07T23:45:49Z", "completedAt": null, "result": null, "error": null}
+```
+
+```json
+{
+  "analysisId": "ana_04JEXAMPLE",
+  "status": "FAILED",
+  "stage": "FAILED",
+  "submittedAt": "2026-10-07T23:45:48Z",
+  "startedAt": "2026-10-07T23:45:49Z",
+  "completedAt": "2026-10-07T23:46:10Z",
+  "result": null,
+  "error": {
+    "code": "DEPENDENCY_UNAVAILABLE",
+    "message": "원격 GPU 추론 작업자를 호출하지 못했습니다.",
+    "retryable": true,
+    "retryAfterMs": 5000
+  }
 }
 ```
 
 AI 예상은 단일 확정 날짜보다 기간으로 반환합니다. `ingredients.expiration_date`는 `NOT NULL`이므로 서비스 백엔드는 예상 기간을 그대로 재고에 저장하지 않습니다. 사용자가 보관 방식과 개봉 여부를 확인하고 날짜 하나를 선택하거나 직접 입력한 뒤에만 재고를 생성합니다.
 
-영수증에 수량 표기가 없을 때 `measureType=COUNT`, `quantity.value=1`을 제안할 수 있지만 `source=BUSINESS_RULE`로 표시합니다. 묶음 여부가 애매하면 `NEEDS_REVIEW`로 보내며, 기본값을 영수증에서 직접 읽은 값처럼 표시하지 않습니다.
+추정 기준일은 영수증에서 읽은 구매일입니다. 구매일이 없거나, 미래 날짜이거나, 분석일보다 365일 넘게 오래됐으면 요청 `timezone` 기준 분석일을 임시 기준일로 사용합니다. 이 경우 신뢰도를 0.35로 낮추고 `assumptions`와 `reviewReasons`에 "분석일 기준의 참고 범위이며 확정 소비기한이 아님"을 명시합니다. 보관기간 규칙은 가공식품은 식약처 식품유형별 소비기한 참고값, 신선 농산물·육류는 USDA FoodKeeper를 쓰며, 신선식품 규칙은 항목 카테고리가 채소·과일·육류·수산일 때만 적용합니다. 규칙이 없는 상품은 `UNKNOWN`으로 남깁니다.
+
+영수증에 수량 표기가 없을 때 `measureType=COUNT`, `quantity.value=1`을 제안할 수 있지만 `source=BUSINESS_RULE`로 표시합니다. 기본값을 영수증에서 직접 읽은 값처럼 표시하지 않습니다.
 
 ## 6. 피드백 API 명세
 
@@ -517,18 +638,23 @@ AI와 백엔드의 데이터베이스 대리키는 공유하지 않습니다. �
 
 ```json
 {
-  "serviceStatus": "READY",
-  "pipelineVersion": "image-analysis-1.0.0",
-  "models": [
-    {"role": "INPUT_CLASSIFIER", "version": "doc-classifier-0.3.0", "ready": true},
-    {"role": "OCR", "version": "pp-ocrv5-korean-mobile-1.0.0", "ready": true},
-    {"role": "FOOD_ROW_CLASSIFIER", "version": "ollama-gemma4-e2b-q4_k_m", "ready": true}
-  ],
-  "checkedAt": "2026-08-31T10:14:58+09:00"
+  "ready": true,
+  "queueSize": 3,
+  "queueCapacity": 100,
+  "activeAnalysisId": "ana_8246a9905a083cf75ab9aea1",
+  "activeCount": 2,
+  "models": {"remoteInference": true}
 }
 ```
 
-`serviceStatus`는 `STARTING`, `READY`, `DEGRADED`, `UNAVAILABLE` 중 하나입니다. 모델 파일이 존재한다는 이유만으로 `ready=true`를 반환하지 않고, 로딩과 최소 상태 점검을 통과해야 준비 상태로 표시합니다. 외부 API 장애만 있고 자체 기본 경로가 가능하면 `DEGRADED`로 표시합니다.
+| 필드 | 설명 |
+| --- | --- |
+| `ready` | 런타임이 접수 중이고 `models`가 모두 `true`일 때 `true` |
+| `queueSize`, `queueCapacity` | 현재 대기 작업 수와 대기 큐 상한(100) |
+| `activeCount` | 지금 처리 중인 작업 수(최대 소비자 수 2). `activeAnalysisId`는 그중 하나만 담는 하위 호환 필드 |
+| `models` | 원격 추론 모드에서는 `remoteInference`(Worker `/health/ready` 결과) 하나. 로컬 추론 모드에서는 `ocr`, `ollama`, `inputClassifier` |
+
+모델 버전은 이 응답이 아니라 분석 결과의 `modelTrace`로 확인합니다. Worker의 `ollama` 준비 여부는 모델이 설치돼 있는지만 확인하므로, 첫 요청의 콜드 스타트를 막으려면 Worker 시작 스크립트의 모델 워밍업(`WARM_MODEL_ON_START=true`)이 끝난 뒤 트래픽을 보냅니다.
 
 ## 10. 오류 처리
 
@@ -542,43 +668,55 @@ AI와 백엔드의 데이터베이스 대리키는 공유하지 않습니다. �
 | `401` | `UNAUTHORIZED_SERVICE` | 내부 서비스 인증 실패 | 호출 차단 및 보안 로그 기록 |
 | `404` | `ANALYSIS_NOT_FOUND` | 존재하지 않는 분석 ID | 사용자에게 재요청 안내 |
 | `409` | `IDEMPOTENCY_CONFLICT` | 같은 요청 ID에 다른 이미지나 입력 조건을 사용함 | 새 요청 ID로 명시적으로 다시 요청 |
-| `413` | `IMAGE_TOO_LARGE` | 크기·해상도 제한 초과 | 클라이언트 압축 또는 재촬영 |
-| `415` | `UNSUPPORTED_IMAGE_TYPE` | 지원하지 않는 파일 형식 | JPEG·PNG·WebP로 변환 |
-| `429` | `RATE_LIMITED` | 사용자·서비스 한도 초과 | 대기 후 재시도 |
-| `503` | `AI_GATEWAY_UNAVAILABLE` | 분석 접수·상태 조회 서비스 자체가 일시적으로 응답 불가 | 백오프 후 접수 여부를 같은 `requestId`로 확인·재시도 |
+| `429` | `AI_QUEUE_FULL` | AI 분석 대기 작업이 100개에 도달함 | `retryAfterMs` 이후 같은 `requestId`로 재시도 |
+| `503` | `MODEL_UNAVAILABLE` | AI 서버가 종료 중이라 신규 접수를 받지 않음 | 백오프 후 같은 `requestId`로 재시도 |
+
+이미지 크기·형식 오류(`IMAGE_TOO_LARGE`, `UNSUPPORTED_IMAGE_TYPE`)는 접수 시 HTTP `413`·`415`가 아니라 아래 비동기 종료 결과로 전달됩니다. 사용자별 요청 빈도 제한(`RATE_LIMITED`)과 AI 서버가 응답하지 않을 때의 `503 AI_GATEWAY_UNAVAILABLE`은 서비스 백엔드가 PWA에 반환하는 코드이며 AI 서버는 만들지 않습니다.
 
 모든 재시도 가능한 응답에는 `retryable`과 `retryAfterMs`를 포함합니다. 동일한 `requestId`와 동일한 요청 내용은 기존 작업을 반환하여 중복 작업을 만들지 않습니다. 같은 `requestId`로 다른 객체 키·해시·입력 조건을 보내면 기존 결과를 재사용하지 않고 HTTP `409`와 `IDEMPOTENCY_CONFLICT`를 반환합니다.
+
+`AI_QUEUE_FULL`은 요청 빈도 제한인 `RATE_LIMITED`와 구분합니다. FastAPI의 인메모리 대기 큐는 실행 중인 작업을 제외하고 최대 100개를 저장합니다. 큐가 가득 차면 작업 객체를 남기지 않고 다음 오류를 즉시 반환합니다.
+
+```json
+{
+  "error": {
+    "code": "AI_QUEUE_FULL",
+    "message": "현재 분석 작업량이 너무 많습니다. 잠시 후 다시 시도해 주세요.",
+    "retryable": true,
+    "retryAfterMs": 3000
+  }
+}
+```
 
 ### 비동기 작업 종료 결과
 
 | 작업 결과 | 발생 조건 | 서비스 대응 |
 | --- | --- | --- |
-| `COMPLETED` + 빈 항목·`UNRECOGNIZED` | 비대상 또는 식재료 근거 없음 | 재촬영·직접 입력 안내 |
+| `COMPLETED` + `documentType=OTHER` + 빈 `items` | 비대상 또는 식재료 근거 없음. 현재 구현은 `UNRECOGNIZED` 항목을 만들지 않음 | 재촬영·직접 입력 안내 |
 | `COMPLETED` + `NEEDS_REVIEW` | 일부 값 누락, 흐림, 모델 충돌 | 확인 가능한 후보와 수정 화면 제공 |
-| `FAILED` + `MODEL_UNAVAILABLE` | 자체 모델을 실행할 수 없거나 제한 재시도 후에도 실패 | 직접 입력 제공, 재시도 가능 여부 표시 |
-| `FAILED` + `DEPENDENCY_UNAVAILABLE` | 저장소·데이터베이스 등 필수 의존성 장애 | 제한 횟수 재시도 후 사용자에게 지연·실패 안내 |
+| `FAILED` + `MODEL_UNAVAILABLE` | OCR·Gemma를 실행할 수 없거나 응답을 해석하지 못함 | 직접 입력 제공, 재시도 가능 여부 표시 |
+| `FAILED` + `DEPENDENCY_UNAVAILABLE` | S3 읽기·서명 URL 생성 실패, GPU Worker 5xx·타임아웃·연결 실패 | 같은 이미지로 새 요청 또는 직접 입력 안내 |
+| `FAILED` + `INVALID_REQUEST` | 허용되지 않은 `objectKey`, 이미지 없음, `sha256` 불일치, Worker가 거절한 요청(원인 코드는 메시지에 포함) | 재시도하지 않고 업로드부터 다시 진행 |
+| `FAILED` + `IMAGE_TOO_LARGE` / `UNSUPPORTED_IMAGE_TYPE` | 15MB·4천만 픽셀 초과, JPEG·PNG·WebP 외 형식 | 압축·변환 후 새 요청 |
+| `FAILED` + `INTERNAL_ERROR` | 예상하지 못한 내부 오류 | 재시도 가능, 반복되면 운영 확인 |
+
+`retryable=true`인 오류는 AI 서버가 같은 작업 안에서 1초 뒤 한 번 더 전체 분석을 실행하고, 그래도 실패하면 `FAILED`로 기록합니다. 비식품·비대상 이미지는 `FAILED`가 아니라 `COMPLETED` + `documentType=OTHER` + 빈 `items`입니다.
 
 `GET /ai/v1/analyses/{analysisId}`는 작업이 정상적으로 조회되면 실패 작업도 HTTP `200`과 `status=FAILED`로 반환합니다. 분석 ID가 없거나 조회 서비스 자체가 장애인 경우에만 해당 HTTP 오류를 사용합니다.
 
-```json
-{
-  "analysisId": "ana_03JEXAMPLE",
-  "status": "FAILED",
-  "error": {
-    "code": "MODEL_UNAVAILABLE",
-    "message": "이미지 분석을 완료하지 못했습니다. 직접 입력하거나 잠시 후 다시 시도해 주세요.",
-    "retryable": true,
-    "retryAfterMs": 30000
-  },
-  "completedAt": "2026-08-31T10:16:30+09:00"
-}
-```
+실패 응답 형식은 5.2절의 실패 예시와 같습니다.
 
 ## 11. 인증과 개인정보
 
+현재 인증은 여러 발급 키를 DB에서 조회하는 방식이 아니라 환경변수에 저장된 공유 키 하나를
+상수 시간 비교하는 방식입니다. 서비스 백엔드는 `X-Internal-API-Key`로 EC2 FastAPI를 호출하고,
+EC2 FastAPI는 `X-Worker-API-Key`로 GPU Worker를 호출합니다. EC2의
+`REMOTE_INFERENCE_API_KEY`와 Worker의 `WORKER_API_KEY`는 같은 값이어야 합니다. 운영 설정에서는
+이 키들이 필수이며, 로컬 환경에서 키를 비워 인증을 끈 설정을 운영에 사용하지 않습니다.
+
 - AI API는 사설 네트워크 또는 서비스 간 인증을 통해서만 호출합니다.
-- PWA 업로드 주소는 짧게 만료시키고, 분석 요청에는 서버가 소유권을 확인한 객체 키만 사용합니다. 분석 큐가 메모리에서 대기하는 동안에도 FastAPI 런타임은 Presigned URL이 아니라 허용된 버킷·경로를 읽는 최소 권한으로 객체에 접근합니다.
-- 영수증의 카드번호, 전화번호, 주소, 멤버십 번호는 OCR 후 즉시 마스킹합니다.
+- PWA 업로드 주소는 짧게 만료시키고, 분석 요청에는 서버가 소유권을 확인한 객체 키만 사용합니다. FastAPI는 허용 접두어(`uploads/`)의 객체만 받아들이고, 작업을 처리할 때 10분짜리 S3 GET 서명 URL을 만들어 GPU Worker에 전달합니다. Worker는 허용 호스트(`WORKER_ALLOWED_IMAGE_HOSTS`)의 HTTPS URL만 내려받고 사설·루프백 주소는 차단하며, `X-Worker-API-Key`로 EC2와 인증합니다.
+- 영수증 OCR 결과는 후처리 전에 카드번호(13~19자리 숫자열)와 휴대전화·유선 전화번호 패턴을 `[REDACTED]`로 마스킹합니다. 주소와 멤버십 번호는 현재 패턴 마스킹 대상이 아니며, 일반 로그에는 OCR 원문과 `evidenceText`를 남기지 않는 방식으로 보호합니다.
 - 로그에는 원본 이미지, 인증 토큰, 전체 OCR 문자열을 남기지 않습니다.
 - 모델 개선용 이미지의 수집은 동의 방식·보관기간·철회 절차와 저장소가 승인된 뒤에만 활성화합니다.
 - 모델 추적 정보에는 자체 모델·프롬프트·사전·정책 버전만 남기고 원본 입력과 전체 모델 출력을 저장하지 않습니다.
@@ -589,16 +727,18 @@ S3 원본 이미지의 보관기간과 삭제 주체는 개인정보 정책에�
 
 | 시나리오 | 기대 결과 |
 | --- | --- |
-| 선명한 우유 패키지와 날짜 | `RECOGNIZED`, `DAIRY`, OCR 날짜와 근거 반환 |
-| 날짜가 없는 애호박 실물 | 식별 성공 시 `AI_ESTIMATED`, 보관조건과 추정 기간 반환 |
+| 선명한 우유 패키지와 날짜 | `NEEDS_REVIEW`(`RECOGNIZED`는 미반환), `DAIRY`, `dateType=USE_BY`인 OCR 날짜와 근거 반환 |
+| 날짜가 없는 애호박 실물 | 식별 성공 시 `AI_ESTIMATED`, 분석일 기준 추정 기간(신뢰도 0.35)과 가정 반환 |
+| 구매일이 없거나 1년 넘게 지난 영수증 | 보관기간 규칙이 있는 상품만 분석일 기준 `AI_ESTIMATED`(신뢰도 0.35), 규칙이 없으면 `UNKNOWN` |
 | 흐린 냉장고 전체 사진 | `NEEDS_REVIEW`, 화질 문제와 재촬영 안내 |
-| 음식과 무관한 풍경 사진 | `UNRECOGNIZED`, 빈 항목 목록 반환 |
-| 영수증의 축약 상품명 | 표준 식재료 후보와 신뢰도 반환, 모호하면 `NEEDS_REVIEW` |
+| 음식과 무관한 풍경 사진 | `COMPLETED`, `documentType=OTHER`, 빈 항목 목록 반환 |
+| 영수증의 축약 상품명 | `name.value`는 OCR 상품명, 표준 후보는 `name.normalizedValue`로 반환. 유사도 매칭이면 `CATALOG_FUZZY`·`NEEDS_REVIEW` |
+| Gemma가 상품명을 줄여 반환(`불향차돌떡볶이→떡볶이`) | `name.value=불향차돌떡볶이`, `name.normalizedValue=떡볶이` |
 | `1kg` 두부 포장 | `measureType=WEIGHT`, `weight.value=1000`, `weight.unit=G`로 정규화 |
 | `1L` 우유 포장 | `measureType=WEIGHT`, `weight.value=1000`, `weight.unit=ML`로 정규화 |
-| `2개입 500g` 포장 | 개수와 중량을 동시에 저장할 수 없으므로 `NEEDS_REVIEW`; 중량 후보는 500g, `2개입`은 근거에 보존 |
+| `2개입 500g` 포장 | `measureType=WEIGHT`, `weight=500 G`. `2개입`은 `name.evidenceText`에 보존 |
 | 숫자만 보이고 단위가 잘린 사진 | 용량을 추정하지 않고 `NEEDS_REVIEW` 반환 |
-| 과거 5년 전 날짜로 인식 | 날짜 검증에서 차단하고 `NEEDS_REVIEW` |
+| 과거 5년 전 소비기한 날짜로 인식 | 날짜로 채택하지 않음. 보관기간 규칙이 있으면 `AI_ESTIMATED`, 없으면 `UNKNOWN`·`NEEDS_REVIEW` |
 | `excludedIngredientNames` 포함 레시피 | 추천 후보 생성 전에 제외하고 `excludedIngredientCheck=PASSED`만 반환 |
 | 소수 `quantity` 또는 `COUNT`와 중량 동시 요청 | HTTP `400 INVALID_REQUEST` |
 | `expirationDate`가 없는 추천 재고 | HTTP `400 INVALID_REQUEST` |
