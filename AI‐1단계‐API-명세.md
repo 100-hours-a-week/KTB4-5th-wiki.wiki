@@ -225,7 +225,7 @@ UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
 | `status` | String | X | `COMPLETED` 또는 `FAILED` |
 | `completedAt` | String | X | 분석 종료 시각. 시간대를 포함한 ISO 8601이며 AI는 UTC(`Z`)로 보냄 |
 | `result` | Object | O | `COMPLETED`이면 결과, `FAILED`이면 `null`. 결과 없이 완료된 작업은 `FAILED` + `INTERNAL_ERROR`로 보냄 |
-| `result.documentType` | String | X | `RECEIPT`, `PRODUCT`, `OTHER`. 백엔드 명세에는 아직 `RECEIPT`·`OTHER`만 있어 `PRODUCT` 추가를 요청함 |
+| `result.documentType` | String | X | `RECEIPT`, `PRODUCT`, `OTHER` |
 | `result.items[]` | Array | X | 인식 항목. 없으면 빈 배열 |
 | `items[].itemId` | String | X | 분석 안에서 항목을 구분하는 ID(`item_001`부터) |
 | `items[].displayStatus` | String | X | GET 값 그대로. 단 측정 방식에 필요한 값이 없으면(`COUNT`인데 `quantity=null`, `WEIGHT`인데 `weight.value=null`) `NEEDS_REVIEW` |
