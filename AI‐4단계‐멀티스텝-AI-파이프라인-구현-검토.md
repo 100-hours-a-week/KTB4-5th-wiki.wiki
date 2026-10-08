@@ -4,7 +4,7 @@
 
 영수증을 읽는 것과 재고 후보를 만드는 것은 다른 작업입니다. 입력 유형을 구분하고, 문자를 읽고, 식품 후보를 고르고, 이름·측정값·날짜를 검증한 뒤 사용자에게 확인받는 순서는 유지합니다.
 
-초기 구현은 단계별 외부 큐를 사용하지 않습니다. 단일 FastAPI 프로세스가 인메모리 `asyncio.Queue`에 분석 작업을 넣고, 소비자 코루틴 하나가 작업 하나의 전체 파이프라인을 순서대로 실행합니다. CPU 추론은 이벤트 루프를 막지 않도록 전용 실행기로 넘깁니다. 실행기 종류와 병렬도는 실측 전까지 확정하지 않습니다.
+단계별 외부 큐를 사용하지 않습니다. 단일 FastAPI 프로세스가 인메모리 `asyncio.Queue`에 분석 작업을 넣고, 소비자 코루틴 2개(`ANALYSIS_CONSUMER_COUNT=2`)가 큐를 나눠 각자 작업 하나의 전체 파이프라인을 실행합니다. 모델 추론은 원격 GPU Worker에 한 번의 HTTP 호출(`POST /internal/v1/infer`)로 맡기고, Worker 안에서 OCR과 Gemma는 각각 세마포어 1개로 직렬 실행합니다. 파이프라인은 LangGraph 상태 그래프로 감싸 재시도 가능한 실패(`retryable=true`)만 1초 뒤 1회 재실행합니다. 멀티스텝 에이전트가 아니라 재시도 래퍼로만 사용합니다.
 
 ## 2. 이미지 분석 흐름
 
@@ -15,12 +15,12 @@ flowchart TD
     C --> D[품질·입력 유형 판별]
     D -- 기타 또는 판독 불가 --> X[미인식·확인 필요 결과]
     D -- 영수증 --> E[OCR·좌표 기반 상품행 구성]
-    E --> F[승인된 보조 자료 조회<br/>저장 위치 미정]
+    E --> F[PostgreSQL 상품·별칭·보관기간 조회]
     F --> G{미확정 행이 있는가}
     G -- 예 --> H[Gemma 원문 행 선택]
     G -- 아니오 --> J[후보 결합·검증]
     H --> J
-    D -- 실물 --> I[바코드·문자·식품 후보]
+    D -- 실물 --> I[YOLO-World 영역 분리·OCR 힌트·Gemma 비전]
     I --> J
     J --> L[인메모리 완료 결과]
     X --> L
@@ -28,7 +28,7 @@ flowchart TD
     CB --> O[사용자 확인 후 백엔드가 MySQL 재고 저장]
 ```
 
-한 작업 안에서는 단계가 순서대로 실행됩니다. 이전 설계처럼 서로 다른 모델 단계가 각자 큐를 소비하며 파이프라인 병렬 실행된다고 가정하지 않습니다. 여러 요청의 동시 추론 여부는 전용 실행기의 실제 병렬도에 달려 있으며 아직 확정되지 않았습니다.
+한 작업 안에서는 단계가 순서대로 실행됩니다. 소비자 2개가 동시에 Worker를 호출할 수 있지만 Worker의 OCR·Gemma가 각각 1개씩 직렬이므로, 실측상 동시성 2를 넘기면 처리량은 늘지 않고 대기시간만 늘었습니다.
 
 ## 3. 단계별 책임
 
@@ -37,9 +37,9 @@ flowchart TD
 | 접수 | 검증된 S3 객체 키·해시, 요청 ID | 인메모리 작업 생성, `QUEUED` |
 | 입력 판별 | 이미지 참조 | `RECEIPT`, `PRODUCT`, `OTHER`, 화질 사유 |
 | 영수증 분석 | OCR 문자와 좌표 | 민감정보를 제거한 상품행 후보 |
-| 보조 자료 보강 | 상품행·바코드 | 승인된 별칭·비식품·카테고리 근거. 저장 위치와 물리 스키마는 미정 |
+| 보조 자료 보강 | 상품행 | 키워드 규칙과 PostgreSQL `receipt_ai` 상품·별칭·보관기간·바코드 근거 |
 | Gemma 보완 | 미확정 원문 행 | 허용된 행 ID만 선택. 새 상품명 생성 금지 |
-| 실물 분석 | 제품 이미지 | 바코드·포장 문자·식품 후보 |
+| 실물 분석 | 제품 이미지 | YOLO-World로 포장 영역 분리, 영역별 OCR 힌트와 Gemma 비전으로 상품명·카테고리. 바코드는 보류 |
 | 공통 검증 | 자체 분석 후보 | ERD 카테고리, `COUNT/WEIGHT`, 날짜, 출처와 상태 |
 | 완료 | 검증 결과 | 인메모리 `COMPLETED` 또는 `FAILED` 결과 |
 
@@ -53,13 +53,14 @@ flowchart TD
 
 프로세스가 종료되면 작업과 결과는 복구되지 않습니다. 재시작 후 같은 `analysisId`를 조회하면 `ANALYSIS_NOT_FOUND`가 될 수 있습니다. 정상 종료에서도 정해진 유예시간 안에 끝나지 않은 작업은 유실될 수 있으며, 유예시간은 실측 후 확정합니다.
 
-분석 완료 후 AI는 환경설정에 등록된 백엔드 내부 `POST /internal/v1/ai-analysis-results`로 결과를 전달합니다. 임의 `callbackUrl`은 받지 않습니다. 백엔드는 `analysisId`를 기준으로 콜백을 멱등 처리하고 자기 사용자 요청과의 임시 매핑을 유지합니다. `GET /ai/v1/analyses/{analysisId}`는 정상 폴링이 아니라 예상 완료 제한시간이 지났는데도 콜백이 없는 작업의 제한된 확인용으로만 사용합니다. 완료 제한시간·확인 횟수와 백엔드 임시 매핑 저장 방식·TTL은 별도 확정 대상입니다. 콜백 재시도 기록도 AI 메모리에 있으므로 프로세스 재시작 이후 전달을 보장하지 않습니다.
+분석 완료 후 AI는 환경설정에 등록된 백엔드 내부 `POST /api/v1/internal/image-analyses/callback`으로 결과를 전달합니다. 임의 `callbackUrl`은 받지 않습니다. 백엔드는 `analysisId`를 기준으로 콜백을 멱등 처리하고 자기 사용자 요청과의 임시 매핑을 유지합니다. `GET /ai/v1/analyses/{analysisId}`는 정상 폴링이 아니라 예상 완료 제한시간이 지났는데도 콜백이 없는 작업의 제한된 확인용으로만 사용합니다. 완료 제한시간·확인 횟수와 백엔드 임시 매핑 저장 방식·TTL은 별도 확정 대상입니다. 콜백 재시도 기록도 AI 메모리에 있으므로 프로세스 재시작 이후 전달을 보장하지 않습니다.
 
 ## 5. 실행 의사코드
 
-아래 코드는 책임을 설명하는 의사코드이며 실행 완료를 주장하지 않습니다.
+아래 코드는 구성요소의 책임과 실행 순서를 설명합니다.
 
 ```python
+# 소비자 settings.analysis_consumer_count개
 analysis_queue = asyncio.Queue(maxsize=settings.analysis_queue_maxsize)
 analysis_store = InMemoryAnalysisStore()
 
@@ -96,9 +97,9 @@ async def run_receipt_path(task, executor, catalog, classifier):
     return validate_and_format(resolved)
 ```
 
-`executor`가 실제로 스레드·프로세스 중 무엇을 사용하는지는 모델 라이브러리 검증 뒤 정합니다. `asyncio.Queue`를 별도 프로세스가 직접 공유한다고 표현하지 않습니다.
+원격 GPU Worker 호출(`RemoteInferenceClient.infer`)이 OCR·Gemma 결과를 한 번에 돌려주고, EC2는 그 결과에 카탈로그·규칙·상태 판정을 적용합니다. 로컬 추론 모드에서는 OCR을 `asyncio.to_thread`와 잠금으로 한 번에 하나씩 실행합니다. `asyncio.Queue`를 별도 프로세스가 직접 공유하지 않습니다.
 
-`analysis_queue_maxsize`의 숫자는 부하 시험 후 정하되 무제한 큐는 허용하지 않습니다. 큐가 가득 차면 접수를 기다리게 두지 않고 `AI_QUEUE_FULL`로 거절하여 백엔드가 잠시 후 재시도하거나 직접 입력을 안내하게 합니다. `callback_delivery.try_send`는 콜백 실패를 내부 전달 상태로 기록하고 제한적으로 재시도하지만, 이미 완료된 분석을 `FAILED`로 되돌리지 않습니다.
+`analysis_queue_maxsize`는 대기 작업 100개로 제한합니다. 큐가 가득 차면 접수를 기다리게 두지 않고 `429 AI_QUEUE_FULL`과 “현재 분석 작업량이 너무 많습니다. 잠시 후 다시 시도해 주세요.”를 반환하여 백엔드가 `retryAfterMs` 이후 같은 `requestId`로 재시도하거나 직접 입력을 안내하게 합니다. `callback_delivery.try_send`는 콜백 실패를 내부 전달 상태로 기록하고 제한적으로 재시도하지만, 이미 완료된 분석을 `FAILED`로 되돌리지 않습니다.
 
 ## 6. 레시피 검색·저장·동기화 흐름
 
@@ -133,7 +134,7 @@ flowchart TD
 
 AI PostgreSQL과 백엔드 MySQL의 대리키는 공유하지 않습니다. 레시피는 `source + sourceRecipeId`로 식별하고 `sourceRevision`으로 같은 버전인지 확인합니다. 추천 직후 아직 MySQL에 동기화되지 않은 레시피가 있을 수 있으므로 추천 응답은 백엔드 `recipeId`가 아니라 안정 원천 식별자와 표시용 스냅샷을 반환합니다.
 
-백엔드가 동기화 API를 커서로 읽고 자기 MySQL에 트랜잭션으로 반영합니다. AI가 백엔드 DB에 직접 쓰지 않습니다. 같은 페이지 재처리는 멱등해야 하며 원천 삭제는 물리 삭제 대신 `INACTIVE`로 전달합니다. 검색 공급자는 식품안전나라, TheMealDB, Tavily 순서이며 Tavily는 앞선 두 API에 후보가 없을 때만 호출합니다. 검색 주기, 동기화 주기와 AI PostgreSQL 물리 스키마는 아직 미정입니다.
+백엔드는 동기화 API를 커서로 읽고 자기 MySQL에 트랜잭션으로 반영합니다. AI가 백엔드 DB에 직접 쓰지 않습니다. 같은 페이지 재처리는 멱등하게 처리하고 원천 삭제는 물리 삭제 대신 `INACTIVE`로 전달합니다. 검색 공급자는 식품안전나라, TheMealDB, Tavily 순서이며 Tavily는 앞선 두 API에 후보가 없을 때만 호출합니다. 검색·동기화 주기와 PostgreSQL 스키마는 운영 설정으로 관리합니다.
 
 ## 7. 검증 계획
 
