@@ -1,5 +1,9 @@
 # 단계 1: 모델 API 설계
 
+> `/ai/v1/analyses`, 결과 조회, 모델 상태, health, 개발용 `/test`, 완료 콜백과 Worker
+> `/internal/v1/infer`를 서비스 계약으로 사용합니다. 운영 GPU 경로는 RunPod를 사용하고 Colab은
+> 호환성·성능 측정 환경으로만 사용합니다.
+
 ## 1. 이 설계가 우리 서비스에 필요한 이유
 
 우리 서비스에서 사진 인식 결과는 단순한 이미지 설명이 아니라 냉장고 재고, 소비기한 알림, 레시피 추천의 입력 데이터가 됩니다. 이미지 분석 형식이 바뀔 때마다 백엔드와 프론트엔드도 함께 수정해야 한다면 모델 개선 속도가 느려지고, 잘못 읽은 날짜가 그대로 사용자 알림에 반영될 수 있습니다.
@@ -62,7 +66,7 @@ AI Model API는 외부 사용자에게 직접 공개하지 않습니다. 인증,
 
 EC2 CPU 단독 추론은 실측에서 OCR 메모리 증가와 Gemma 지연 때문에 목표 시간을 맞추지 못해, 모델 추론을 AWS 밖의 GPU Worker(RunPod, 검증은 Colab T4)로 분리했습니다. 단일 FastAPI 인스턴스가 `asyncio.Queue` 하나와 인메모리 작업 상태를 소유하고, 소비자 코루틴 2개(`ANALYSIS_CONSUMER_COUNT`)가 큐를 나눠 처리합니다. 소비자는 작업마다 S3 서명 URL(10분)과 SHA-256을 Worker의 `POST /internal/v1/infer`에 한 번 보내며 EC2가 이미지 바이트를 중계하지 않습니다. Worker는 요청 2개까지 받고 OCR·Gemma는 각각 1개씩 직렬로 실행합니다. 재시도 가능한 실패는 LangGraph 상태 그래프로 1회 재실행합니다. Uvicorn 웹 worker는 큐가 분리되지 않도록 1개로 제한합니다. 같은 코드에서 `INFERENCE_BACKEND=local`로 EC2 단독 추론도 가능하지만 운영 경로는 아닙니다.
 
-프로세스 재시작·배포·EC2 중지 시 대기·처리·완료 작업이 모두 사라집니다. 이 동작을 MVP의 명시적 제약으로 수용하며 자동 복구를 보장하지 않습니다. 종료 시 신규 접수를 중단하고 소비자를 즉시 종료하므로 처리 중이던 작업도 유실됩니다. 진행 작업을 기다리는 유예시간은 아직 구현하지 않았습니다. 서비스 제공 시간에는 AI 인스턴스를 실행 상태로 유지해야 하며, 중지된 동안 서비스 백엔드는 작업을 대신 보관하지 않고 `503 AI_GATEWAY_UNAVAILABLE`과 직접 입력 경로를 제공합니다.
+프로세스 재시작·배포·EC2 중지 시 대기·처리·완료 작업이 모두 사라집니다. 이 동작을 MVP의 명시적 제약으로 수용하며 자동 복구를 보장하지 않습니다. 종료 시 신규 접수를 중단하고 소비자를 종료하므로 처리 중이던 작업도 유실될 수 있습니다. 서비스 제공 시간에는 AI 인스턴스를 실행 상태로 유지해야 하며, 중지된 동안 서비스 백엔드는 작업을 대신 보관하지 않고 `503 AI_GATEWAY_UNAVAILABLE`과 직접 입력 경로를 제공합니다.
 
 ### 2.1 모델별 역할과 호출 조건
 
@@ -77,7 +81,7 @@ EC2 CPU 단독 추론은 실측에서 OCR 메모리 증가와 Gemma 지연 때�
 
 영수증에서 Gemma는 OCR에 없는 상품을 만들지 않습니다. 모델이 고른 줄 번호가 실제 입력 줄이고 원문과 글자가 겹칠 때만 인정하며, 응답의 `name.value`는 모델 이름이 아니라 OCR 상품명으로 채웁니다. 모델·카탈로그가 정한 표준 이름은 `name.normalizedValue`로만 전달합니다. 실물 사진은 비전 모델이 이미지에서 직접 읽은 이름을 `name.value`로 쓰고 출처를 `VISION`으로 표시합니다.
 
-입력 유형의 `OTHER`는 메뉴판·문서·사람 사진처럼 분석 대상이 아닌 이미지를 뜻합니다. 식재료 카테고리는 ERD의 `VEGETABLE`, `FRUIT`, `MEAT`, `SEAFOOD`, `DAIRY`, `TOFU_BEAN`, `GRAIN_NOODLE`, `PROCESSED`, `SEASONING`, `BEVERAGE`, `ETC`만 반환합니다. 따라서 입력 유형의 `OTHER`와 식재료 카테고리의 `ETC`를 서로 바꾸어 사용하지 않습니다.
+입력 유형(`documentType.value`)의 `OTHER`는 메뉴판·문서·사람 사진처럼 분석 대상이 아닌 이미지를 뜻합니다. 식재료 카테고리는 백엔드 API 명세와 같은 `VEGETABLE`, `FRUIT`, `MEAT`, `SEAFOOD`, `DAIRY`, `TOFU_BEAN`, `GRAINS_NOODLE`, `PROCESSED_FOOD`, `SEASONING`, `BEVERAGE`, `OTHER`만 반환합니다(2026-10-08 `GRAIN_NOODLE`·`PROCESSED`·`ETC`에서 변경). 카테고리 `OTHER`는 식재료이지만 앞의 10개에 속하지 않을 때만 쓰며, 이름이 같은 입력 유형 `OTHER`와는 다른 필드입니다.
 
 ### 2.2 ERD 정합성 기준
 
@@ -95,7 +99,28 @@ EC2 CPU 단독 추론은 실측에서 OCR 메모리 증가와 Gemma 지연 때�
 | `expiration.date` | `ingredients.expiration_date` | 재고 저장 시 필수. AI가 확정하지 못하면 사용자가 날짜를 입력해야 저장 가능 |
 | `image.objectKey` | `ingredients.ingredient_image_key` | 사용자 확정 후 서비스가 필요할 때 복사·연결하며 최대 512자로 검증 |
 
-백엔드 MySQL ERD에는 분석 작업·피드백·상품·별칭·보관기간 테이블이 없습니다. 분석 작업·결과는 FastAPI 메모리에만 둡니다. 상품 카탈로그(식품안전나라 가공식품 DB 기반 약 23.8만 건과 큐레이션 항목)·별칭·보관기간 규칙(식약처 소비기한 참고값, USDA FoodKeeper)은 AI PostgreSQL `receipt_ai` 스키마에 있고, 스키마는 AI 레포 `fastapi/database/migrations`가 기준입니다. 레시피 원본 테이블은 아직 만들지 않았습니다. 또한 백엔드 ERD에는 알레르기·비선호·취향 테이블도 없으므로 추천 API는 호출자가 전달한 제외 재료만 적용합니다.
+백엔드 MySQL ERD에는 분석 작업·피드백·상품·별칭·보관기간 테이블이 없습니다. 분석 작업·결과는 FastAPI 메모리에만 둡니다. 상품 카탈로그(식품안전나라 가공식품 DB 기반 약 23.8만 건과 큐레이션 항목)·별칭·보관기간 규칙(식약처 소비기한 참고값, USDA FoodKeeper)·레시피 원본은 AI PostgreSQL에서 관리합니다. 또한 백엔드 ERD에는 알레르기·비선호·취향 테이블이 없으므로 추천 API는 호출자가 전달한 제외 재료만 적용합니다.
+
+### 2.3 현재 검증 상태가 API에 미치는 영향
+
+GPU Worker 전환 이후(2026-10-05~10-07) EC2 FastAPI → GPU Worker(Colab T4) 전체 경로의 측정값은 다음과 같습니다. 모두 소규모 표본이며 일부는 규칙 보완에 사용한 자료를 포함하므로 출시 정확도로 해석하지 않습니다.
+
+| 평가 | 결과 | 비고 |
+| --- | --- | --- |
+| 정답을 작성한 영수증 8장·상품 28개 | 정밀도 91.3%, 재현율 75.0%, F1 82.3%, 일치 상품 수량 100%, 카테고리 81.0% | 앞의 3장은 규칙 보완에 사용, 뒤의 5장은 미사용 홀드아웃 |
+| KORIE 한국 영수증 100장 | 성공 100/100. Worker 처리 평균 5.18초·p95 9.46초, API 평균 16.18초·p95 23.82초 | 로컬 평가용으로만 사용했고 이미지·원시 결과는 배포 Git에 포함하지 않음. 동시 요청 3건이라 API 시간에 큐 대기 포함. 상품 단위 정답이 없어 정확도는 미산출 |
+| 실물 단일 포장 | 워밍 상태 약 3~6초, 상품명·용량 대체로 정상 | 정답 라벨셋 없음 |
+| 실물 다중 포장 | YOLO-World로 11개 포장 11개 분리 | 상품명 정확도와 10초 목표는 미달 |
+
+이전 CPU 단독 실험의 외부 영수증 21장 수치(반복 기준 정밀도 95.1%, 재현율 73.6%, 종합점수 83.0%, 전체 95% 완료시간 18.44초)는 2단계 문서에 기록으로만 남깁니다. 재현율·F1 목표 90%에 미달하므로 현재 파이프라인은 `RECOGNIZED`를 반환하지 않습니다. 어떤 상태든 사용자 확인 전에는 재고에 저장하지 않습니다.
+
+따라서 API는 다음 원칙을 지킵니다.
+
+- 모델 출력만으로 재고를 바로 저장하지 않고 항상 결과 확인 단계를 거칩니다.
+- 긴 영수증, 상품행 누락 가능성, 비식품 후보, 깨진 상품명은 `NEEDS_REVIEW`로 반환합니다.
+- `RECOGNIZED`는 별도 촬영 평가 자료와 실제 운영 환경 측정에서 승인 기준을 통과한 경로에만 허용합니다. 그 외 항목은 `NEEDS_REVIEW` 또는 `AI_ESTIMATED`로 반환합니다.
+- `modelTrace`에 파이프라인·입력 분류 모델·OCR·LLM·정규화·정책 버전을 남깁니다.
+- 처리시간을 넘긴 작업은 무한 재시도하지 않고 사용자 확인 또는 직접 입력으로 전환합니다.
 
 ## 3. 상태와 근거 설계
 
@@ -104,7 +129,7 @@ EC2 CPU 단독 추론은 실측에서 OCR 메모리 증가와 Gemma 지연 때�
 | API 값 | 사용자 표시 | 결정 기준 | 사용자 행동 |
 | --- | --- | --- | --- |
 | `RECOGNIZED` | 표시 없음 | 이미지에서 필수값을 직접 확인했고 검증 규칙을 통과함 | 결과를 그대로 등록하거나 수정 |
-| `UNRECOGNIZED` | 미인식 | 입력 유형 또는 식재료를 식별할 근거를 찾지 못함. 현재 구현은 이 항목을 만들지 않고 `documentType=OTHER`와 빈 `items`로 반환 | 다시 촬영하거나 직접 입력 |
+| `UNRECOGNIZED` | 미인식 | 입력 유형 또는 식재료를 식별할 근거를 찾지 못함. 비대상 이미지 전체는 `documentType=OTHER`와 빈 `items`로 반환 | 다시 촬영하거나 직접 입력 |
 | `NEEDS_REVIEW` | 확인 필요 | 일부 값 누락, 낮은 화질, 모델 간 충돌, 비정상 날짜 등으로 자동 확정할 수 없음 | 표시된 필드를 확인·수정 |
 | `AI_ESTIMATED` | AI 예상 | 식재료는 식별했지만 날짜가 이미지에 없어 승인된 보관기간 자료로 기간을 추정함 | 추정 근거를 보고 날짜를 입력·확정 |
 
@@ -166,10 +191,10 @@ UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
 | Method | Endpoint | 기능 |
 | --- | --- | --- |
 | `POST` | `/ai/v1/analyses` | 이미지 분석 작업 생성 |
-| `GET` | `/ai/v1/analyses/{analysisId}` | 작업 상태와 분석 결과 조회 |
-| `POST` | `/ai/v1/analyses/{analysisId}/feedback` | 사용자 확정값 전달. 영속 저장소·보관정책 승인 전에는 활성화하지 않음(미구현) |
-| `POST` | `/ai/v1/recipe-recommendations` | ERD 형식의 재고와 호출자가 전달한 제외 재료를 이용해 레시피 추천(미구현, 이후 단계) |
-| `GET` | `/ai/v1/recipe-sync/changes` | 백엔드가 AI PostgreSQL의 변경 레시피를 커서 기반으로 조회(미구현, 이후 단계) |
+| `GET` | `/ai/v1/analyses/{analysis_id}` | 작업 상태와 분석 결과 조회. Swagger 경로 변수명은 `analysis_id` |
+| `POST` | `/ai/v1/analyses/{analysisId}/feedback` | 사용자 확정값 전달 |
+| `POST` | `/ai/v1/recipe-recommendations` | ERD 형식의 재고와 호출자가 전달한 제외 재료를 이용해 레시피 추천 |
+| `GET` | `/ai/v1/recipe-sync/changes` | 백엔드가 AI PostgreSQL의 변경 레시피를 커서 기반으로 조회 |
 | `GET` | `/ai/v1/models/status` | 모델 준비 여부와 큐 상태 확인 |
 | `GET` | `/health/live` | 프로세스 생존 확인. 인증 없음 |
 | `GET` | `/health/ready` | 모델 포함 준비 상태. 준비되면 `200`, 아니면 `503` |
@@ -178,21 +203,124 @@ UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
 
 이미지는 AI API에 Base64로 직접 전달하지 않습니다. 서비스 백엔드가 접근 시간이 제한된 저장소 참조를 전달하여 요청 크기와 메모리 사용량을 줄입니다.
 
-분석 완료 시 AI 서버는 환경설정에 등록된 백엔드 내부 API `POST /internal/v1/ai-analysis-results`를 호출합니다. 이 주소는 클라이언트가 요청마다 지정하지 않습니다. 백엔드는 `analysisId`를 멱등 키로 사용하며 동일 결과를 여러 번 받아도 한 번만 상태를 반영합니다.
+### 4.1 분석 완료 콜백 (AI → 백엔드)
+
+분석이 끝나면(`COMPLETED` 또는 `FAILED`) AI 서버가 백엔드로 결과를 보냅니다. 이 콜백의 계약은 백엔드가 소유한 [재고 인식 결과 콜백 API 명세](https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/API-%EB%AA%85%EC%84%B8)를 기준으로 하며, 아래는 AI 쪽 구현이 그 명세를 어떻게 채우는지 정리한 것입니다. 주소는 환경설정(`CALLBACK_URL`)으로 고정하며 클라이언트가 요청마다 지정하지 않습니다.
+
+운영(`APP_ENV=production`)에서는 `CALLBACK_URL`과 `CALLBACK_API_KEY`가 모두 필수이며, 하나라도 없으면 서버가 시작되지 않습니다. 콜백 생성 시 `COMPLETED`는 `result`만, `FAILED`는 `error`만 갖도록 검증합니다. 종료됐지만 결과가 없는 내부 비정상 상태는 `FAILED`·`INTERNAL_ERROR`로 정규화합니다. `estimatedRange.from`은 `to`보다 늦을 수 없고, `weight.value`가 있으면 0보다 커야 합니다.
+
+| 항목 | 값 |
+| --- | --- |
+| 메서드·경로 | `POST /api/v1/internal/image-analyses/callback` |
+| 헤더 | `Content-Type: application/json`, `X-Internal-API-Key: <CALLBACK_API_KEY>`(AI→BE 서비스 인증 키) |
+| 구현 | AI 레포 `fastapi/app/adapters/callback.py`의 `build_callback_payload()` |
+
+#### 요청 본문
+
+콜백 본문은 5.2절 GET 응답보다 단순한 평면 구조입니다. GET 응답의 출처·신뢰도·근거 문자열·확인 사유는 콜백에 포함하지 않으며, 필요하면 백엔드가 GET으로 조회합니다.
+
+| 필드 | 타입 | null | AI가 채우는 값 |
+| --- | --- | --- | --- |
+| `analysisId` | String | X | 접수 시 발급한 분석 ID |
+| `status` | String | X | `COMPLETED` 또는 `FAILED` |
+| `completedAt` | String | X | 분석 종료 시각. 시간대를 포함한 ISO 8601이며 AI는 UTC(`Z`)로 보냄 |
+| `result` | Object | O | `COMPLETED`이면 결과, `FAILED`이면 `null`. 결과 없이 완료된 작업은 `FAILED` + `INTERNAL_ERROR`로 보냄 |
+| `result.documentType` | String | X | `RECEIPT`, `PRODUCT`, `OTHER`. 백엔드 명세에는 아직 `RECEIPT`·`OTHER`만 있어 `PRODUCT` 추가를 요청함 |
+| `result.items[]` | Array | X | 인식 항목. 없으면 빈 배열 |
+| `items[].itemId` | String | X | 분석 안에서 항목을 구분하는 ID(`item_001`부터) |
+| `items[].displayStatus` | String | X | GET 값 그대로. 단 측정 방식에 필요한 값이 없으면(`COUNT`인데 `quantity=null`, `WEIGHT`인데 `weight.value=null`) `NEEDS_REVIEW` |
+| `items[].name` | String | O | `name.value`(원본 인식명) → 없으면 `name.normalizedValue` → 둘 다 없으면 `null` |
+| `items[].category` | String | O | 6절 목록의 11개 카테고리 값 |
+| `items[].storageType` | String | O | `REFRIGERATED` 또는 `FROZEN` |
+| `items[].measureType` | String | O | `COUNT` 또는 `WEIGHT` |
+| `items[].quantity` | Integer | O | `COUNT`이고 영수증·포장에서 읽은 개수(1~100)만. 규칙 기본값으로 제안한 수량과 `WEIGHT` 항목은 `null` |
+| `items[].weight.value` | Number | O | `WEIGHT`의 중량·용량(양수). 0 이하이거나 `COUNT`이면 `null`. `트랜스지방 0g` 같은 0 표기는 포장 용량으로 읽지 않음 |
+| `items[].weight.unit` | String | O | `WEIGHT`이면 `G`·`ML`(값이 없으면 `null`), `COUNT`이면 `NONE` |
+| `items[].expiration.date` | String | O | 이미지에서 읽은 소비기한 `YYYY-MM-DD`. 없으면 `null` |
+| `items[].expiration.dateType` | String | X | `USE_BY`, `UNKNOWN`, `ESTIMATED_CONSUMPTION_WINDOW`. 백엔드 명세의 `SELL_BY`는 AI가 만들지 않음 |
+| `items[].expiration.estimatedRange` | Object | O | 보관기간 규칙으로 추정한 `{from, to}`. 없으면 `null` |
+| `error` | Object | O | `COMPLETED`이면 `null`, `FAILED`이면 `{code, message, retryable, retryAfterMs}`. 재시도할 수 없는 오류는 `retryAfterMs=null` |
+
+백엔드 명세에 따라 인식하지 못한 값을 기본값으로 채우지 않습니다. GET 응답은 영수증에 수량이 없을 때 `quantity.value=1`(`source=BUSINESS_RULE`)을 제안하지만, 콜백에서는 이 값을 `null`로 보내고 그 항목을 `NEEDS_REVIEW`로 표시합니다. AI 서버는 보내기 전에 `status`와 `result`·`error` 조합, `estimatedRange.from ≤ to`, 양수 중량을 스키마로 검증하며, 콜백 생성·전송 중 오류가 나도 분석 결과는 유지되고 다음 작업 처리는 계속됩니다.
 
 ```json
 {
   "analysisId": "ana_02JEXAMPLE",
   "status": "COMPLETED",
-  "result": {},
-  "error": null,
-  "completedAt": "2026-09-09T05:30:00Z"
+  "completedAt": "2026-10-08T01:00:00Z",
+  "result": {
+    "documentType": "RECEIPT",
+    "items": [
+      {
+        "itemId": "item_001",
+        "displayStatus": "AI_ESTIMATED",
+        "name": "서울우유",
+        "category": "DAIRY",
+        "storageType": "REFRIGERATED",
+        "measureType": "WEIGHT",
+        "quantity": null,
+        "weight": {"value": 1000.0, "unit": "ML"},
+        "expiration": {
+          "date": null,
+          "dateType": "ESTIMATED_CONSUMPTION_WINDOW",
+          "estimatedRange": {"from": "2026-10-15", "to": "2026-10-31"}
+        }
+      },
+      {
+        "itemId": "item_002",
+        "displayStatus": "NEEDS_REVIEW",
+        "name": "친환경 애호박",
+        "category": "VEGETABLE",
+        "storageType": "REFRIGERATED",
+        "measureType": "COUNT",
+        "quantity": 1,
+        "weight": {"value": null, "unit": "NONE"},
+        "expiration": {"date": null, "dateType": "UNKNOWN", "estimatedRange": null}
+      }
+    ]
+  },
+  "error": null
 }
 ```
 
-`status=COMPLETED`이면 `result`는 GET 완료 응답의 분석 결과와 같고 `error`는 `null`입니다. `status=FAILED`이면 `result=null`이고 GET 실패 응답과 같은 `error`를 전달합니다. 콜백은 제한된 횟수만 재시도하며 GET은 정상 폴링이 아니라 콜백 누락 확인용으로 사용합니다. 재시도 상태가 메모리에 있으므로 AI 프로세스 재시작 이후 전달은 보장하지 않습니다.
+```json
+{
+  "analysisId": "ana_04JEXAMPLE",
+  "status": "FAILED",
+  "completedAt": "2026-10-08T01:00:00Z",
+  "result": null,
+  "error": {
+    "code": "DEPENDENCY_UNAVAILABLE",
+    "message": "원격 GPU 추론 작업자를 호출하지 못했습니다.",
+    "retryable": true,
+    "retryAfterMs": 5000
+  }
+}
+```
 
-백엔드가 콜백을 정상 반영하면 HTTP `2xx`를 반환합니다. 타임아웃·`429`·`500`·`502`·`503`·`504`는 재시도 대상으로 보고, 그 밖의 응답은 재시도하지 않고 운영 경고를 남깁니다. 현재 설정은 `X-Internal-API-Key: CALLBACK_API_KEY` 헤더, 요청당 timeout 5초, 최대 3회 시도(0.25초·0.5초 대기)입니다. 콜백 전달 실패는 분석 결과를 `FAILED`로 바꾸지 않습니다.
+#### 백엔드 응답과 재전송
+
+백엔드는 정상 수신하면 `FAILED` 콜백이어도 `200`과 `{"code": "IMAGE-200-003", "message": ..., "data": {"analysisId": ...}}`를 반환하고, 같은 결과가 다시 와도 중복 반영하지 않습니다. AI는 `2xx`를 받으면 전달을 끝내며 응답 본문은 해석하지 않습니다.
+
+| 백엔드 응답 또는 통신 결과 | AI 처리 |
+| --- | --- |
+| `2xx` | 전달 종료 |
+| `400`(`GLOBAL-400-001`), `401`(`IMAGE-401-001`), `409`, 그 밖의 응답 | 재전송하지 않고 운영 경고 로그 |
+| `429`, `500`, `502`, `503`(`IMAGE-503-003`), `504` | 같은 본문 재전송 |
+| 연결 실패·타임아웃 | 같은 본문 재전송 |
+
+AI 서버는 `200`부터 `299`까지의 모든 `2xx` 응답을 콜백 전달 성공으로 판단합니다. 일반적으로 사용하는 상태는 다음과 같습니다.
+
+| HTTP 상태 | 의미 | 콜백에서의 처리 |
+| --- | --- | --- |
+| `200 OK` | 콜백을 동기적으로 수신·저장하고 응답 본문을 반환 | 전달 성공 |
+| `201 Created` | 콜백 수신으로 새 결과 리소스를 생성 | 전달 성공 |
+| `202 Accepted` | 콜백을 접수했으며 백엔드 내부 처리는 비동기로 계속됨 | 전달 성공 |
+| `204 No Content` | 콜백을 정상 처리했으며 응답 본문 없음 | 전달 성공 |
+
+현재 백엔드의 표준 정상 응답은 본문을 포함한 `200 OK`이며, 다른 `2xx`를 반환하더라도 AI 서버는 같은 콜백을 재전송하지 않습니다.
+
+재전송은 분석을 다시 실행하지 않고 이미 만든 `analysisId`, `status`, `completedAt`, `result`, `error`를 그대로 보냅니다. 현재 설정은 요청당 timeout 5초, 최대 3회 시도(0.25초·0.5초 대기)입니다. 재전송 상태는 메모리에만 있으므로 AI 프로세스 재시작 이후 전달은 보장하지 않으며, 콜백 전달 실패는 분석 결과를 `FAILED`로 바꾸지 않습니다. GET은 정상 폴링이 아니라 콜백 누락 확인용입니다.
 
 백엔드는 분석 접수 시 `analysisId`와 자기 사용자 요청의 관계를 백엔드 소유 임시 상태에 보관해야 합니다. 이 저장 방식과 TTL은 현재 백엔드 ERD에 없으므로 백엔드 팀이 별도로 확정합니다. 예상 완료 제한시간이 지나도록 콜백을 받지 못한 작업에만 GET 확인을 시작하고, 설정된 횟수만 조회한 뒤 재요청 또는 직접 입력으로 종료합니다. 완료 제한시간과 확인 횟수는 실제 95%·99% 완료시간을 측정한 뒤 정하며 무기한 폴링하지 않습니다.
 
@@ -225,6 +353,10 @@ UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
 | `inputHint` | N | `AUTO`, `RECEIPT`, `PRODUCT` 중 하나. 생략하면 `AUTO` |
 | `locale` | N | OCR 언어 및 날짜 형식 해석에 사용. 생략하면 `ko-KR` |
 | `timezone` | N | 날짜 검증 기준 시간대. 생략하면 `Asia/Seoul` |
+
+현재 `timezone`은 비어 있지 않은 문자열인지까지만 요청 단계에서 검사합니다. 실행 환경이 알 수 없는
+timezone이면 분석 기준일 계산에서 UTC로 폴백합니다. 따라서 백엔드는 IANA timezone 이름을
+검증해 전달해야 하며 현재 AI API가 잘못된 timezone을 HTTP `400`으로 거절한다고 가정하면 안 됩니다.
 
 #### SHA-256 생성과 검증
 
@@ -260,7 +392,7 @@ image.sha256                             → 내려받은 이미지 내용의 �
 {
   "analysisId": "ana_01JEXAMPLE",
   "status": "QUEUED",
-  "submittedAt": "2026-08-31T10:15:00+09:00",
+  "submittedAt": "2026-08-31T01:15:00Z",
   "pollAfterMs": 1000
 }
 ```
@@ -280,9 +412,9 @@ AI 서버는 접수 단계에서 요청 형식·인증·멱등성만 검사하�
 
 ### 5.2 분석 결과 조회
 
-`GET /ai/v1/analyses/{analysisId}`
+`GET /ai/v1/analyses/{analysis_id}`
 
-이 절의 응답 형식은 AI 레포 `fastapi/app/schemas.py`의 `AnalysisView`를 기준으로 합니다. 2026-10-08에 실제 구현 응답과 맞췄으며, 백엔드는 이 형식으로 연동합니다.
+백엔드는 이 절의 `AnalysisView` 응답 형식으로 연동합니다.
 
 #### 최상위 필드
 
@@ -292,7 +424,7 @@ AI 서버는 접수 단계에서 요청 형식·인증·멱등성만 검사하�
 | `status` | `QUEUED` \| `PROCESSING` \| `COMPLETED` \| `FAILED` | 공개 작업 상태 |
 | `stage` | `QUEUED` \| `CLASSIFYING` \| `EXTRACTING` \| `ENRICHING` \| `VALIDATING` \| `COMPLETED` \| `FAILED` | 내부 처리 단계. 화면에는 `status`만 사용 |
 | `submittedAt`, `startedAt`, `completedAt` | ISO-8601 UTC(`Z`) 또는 `null` | 접수·처리 시작·종료 시각 |
-| `result` | object 또는 `null` | `COMPLETED`일 때만 분석 결과. 완료 콜백의 `result`와 같은 객체 |
+| `result` | object 또는 `null` | `COMPLETED`일 때만 분석 결과. 완료 콜백의 `result`는 이 객체를 평면 구조로 줄인 것(4.1절) |
 | `error` | object 또는 `null` | `FAILED`일 때만 `code`, `message`, `retryable`, `retryAfterMs` |
 
 #### `result` 필드
@@ -309,7 +441,7 @@ AI 서버는 접수 단계에서 요청 형식·인증·멱등성만 검사하�
 | 필드 | 설명 |
 | --- | --- |
 | `itemId` | 분석 안에서만 유일한 ID(`item_001`부터) |
-| `displayStatus` | 현재 구현은 `NEEDS_REVIEW` 또는 `AI_ESTIMATED`만 반환 |
+| `displayStatus` | `RECOGNIZED`, `UNRECOGNIZED`, `NEEDS_REVIEW`, `AI_ESTIMATED` 중 하나 |
 | `name` | `{value, normalizedValue, source, confidence, evidenceText}`. 아래 상품명 규칙 참고 |
 | `category` | `{value, source, confidence}`. `source`는 `BUSINESS_RULE`, `CATALOG`, `CATALOG_FUZZY`, `MODEL_INFERENCE` |
 | `storageType` | **문자열** `REFRIGERATED` 또는 `FROZEN`. 카테고리 기본 규칙(`MEAT`·`SEAFOOD`는 `FROZEN`)으로 채움 |
@@ -485,9 +617,9 @@ AI 예상은 단일 확정 날짜보다 기간으로 반환합니다. `ingredien
 }
 ```
 
-피드백을 활성화한다면 원본 추론 결과를 덮어쓰지 않고 `모델 예측`, `사용자 확정값`, `수정 차이`를 별도로 보관해야 합니다. 현재 합의된 AI PostgreSQL 범위는 레시피 원본이며 피드백 물리 스키마·보관기간·동의 철회 처리는 아직 정하지 않았습니다. 따라서 해당 사항이 승인되기 전에는 이 엔드포인트를 구현 완료로 간주하지 않습니다.
+피드백은 원본 추론 결과를 덮어쓰지 않고 `모델 예측`, `사용자 확정값`, `수정 차이`를 별도로 보관합니다. 물리 스키마·보관기간·동의 철회 정책은 데이터 거버넌스 정책으로 관리합니다.
 
-향후 저장 정책이 승인되어 정상적으로 기록되면 HTTP `201 Created`와 다음 응답을 반환합니다. `RECORDED`는 저장됐다는 뜻이며 학습 정답으로 승인됐다는 뜻이 아닙니다.
+피드백이 정상적으로 기록되면 HTTP `201 Created`와 다음 응답을 반환합니다. `RECORDED`는 저장됐다는 뜻이며 학습 정답으로 승인됐다는 뜻이 아닙니다.
 
 ```json
 {
@@ -582,7 +714,7 @@ AI 예상은 단일 확정 날짜보다 기간으로 반환합니다. `ingredien
 }
 ```
 
-AI는 백엔드가 전달한 재료를 기준으로 승인된 출처에서 레시피를 검색하고, 검증·정규화한 원본을 AI PostgreSQL에 저장한 뒤 추천합니다. 실제 외부 레시피 공급자, 검색 API, 이용 허용 범위는 아직 정하지 않았으므로 `RECIPE_SOURCE_TBD`는 계약 구조를 보여주는 예시일 뿐 실제 코드값이 아닙니다. 공급자가 확정되기 전에는 외부 검색 기능이 준비됐다고 간주하지 않습니다.
+AI는 백엔드가 전달한 재료를 기준으로 식품안전나라, TheMealDB, Tavily 순서로 레시피를 검색하고, 저장·재배포가 허용된 원본만 검증·정규화해 AI PostgreSQL에 저장한 뒤 추천합니다. 응답의 `source`에는 실제 공급자 코드를 사용합니다.
 
 AI와 백엔드의 데이터베이스 대리키는 공유하지 않습니다. 추천 응답은 AI가 관리하는 `source`, `sourceRecipeId`, `sourceRevision`을 안정 식별자로 사용하며 백엔드 MySQL의 `recipe_id`를 미리 생성하거나 추측하지 않습니다. 추천 응답은 동기화 전에도 화면을 구성할 수 있도록 ERD 대응 레시피 스냅샷을 포함합니다. 실제로 반환·저장할 수 있는 원문 범위는 공급자 이용 조건 확인 후 축소될 수 있습니다. 백엔드는 동기화 전 레시피를 MySQL에 이미 존재한다고 가정하지 않습니다.
 
@@ -622,13 +754,13 @@ AI와 백엔드의 데이터베이스 대리키는 공유하지 않습니다. �
 }
 ```
 
-`cursor`는 백엔드가 해석하지 않는 불투명 값입니다. 최초 동기화의 cursor 표현, 페이지 크기 상한, 실제 주기, 인증 방식은 아직 합의되지 않았으므로 구현 시 확정해야 합니다. 한 페이지를 MySQL 트랜잭션으로 성공 반영한 뒤에만 백엔드가 `nextCursor`를 자체 저장합니다. 같은 페이지를 다시 받아도 `UNIQUE(source, source_recipe_id)`와 `sourceRevision`으로 멱등 반영합니다.
+`cursor`는 백엔드가 해석하지 않는 불투명 값입니다. 최초 동기화 cursor, 페이지 크기 상한, 실행 주기와 인증 방식은 운영 설정으로 관리합니다. 한 페이지를 MySQL 트랜잭션으로 성공 반영한 뒤에만 백엔드가 `nextCursor`를 자체 저장합니다. 같은 페이지를 다시 받아도 `UNIQUE(source, source_recipe_id)`와 `sourceRevision`으로 멱등 반영합니다.
 
 부모 레시피와 재료·단계는 한 트랜잭션으로 반영합니다. 재료와 단계는 각각 `ingredientNo`, `stepNo` 순서를 보존하며 같은 원천 버전의 자식 집합으로 교체합니다. 원천에서 더 이상 제공하지 않는 레시피는 삭제하지 않고 `status=INACTIVE` 변경 항목으로 전달합니다. `sourceRevision`은 동일 여부 확인용 불투명 토큰이며 문자열 대소 비교로 최신 순서를 판단하지 않습니다. 동기화 실패 시 기존 MySQL 사본을 유지하고 같은 cursor 페이지부터 재시도합니다.
 
 동기화 항목은 MySQL ERD 제약을 통과해야 합니다. `recipe_ingredients.measureType`은 `COUNT`, `WEIGHT`, `VOLUME`, `UNKNOWN` 중 하나이고 `amountValue`·`unit` 조합도 해당 유형과 일치해야 합니다. 백엔드는 페이지 적용 전에 전체 항목을 검증하고, 한 항목이라도 실패하면 페이지 전체를 롤백한 뒤 cursor를 전진시키지 않습니다. 수정된 페이지를 같은 cursor로 다시 받아 멱등하게 재처리합니다.
 
-변경 cursor가 비활성화 이벤트까지 전달하려면 AI PostgreSQL에 순서가 안정적인 변경 이력 또는 이에 준하는 조회 구조가 필요합니다. 물리 구조와 변경 이력 보관기간은 아직 미정이며, 백엔드의 최대 동기화 지연보다 짧게 삭제해서는 안 됩니다. `recipes.synced_at`은 백엔드가 해당 원천 버전을 성공 반영한 시각으로 기록합니다.
+변경 cursor가 비활성화 이벤트까지 전달할 수 있도록 AI PostgreSQL에 순서가 안정적인 변경 이력을 유지합니다. 변경 이력 보관기간은 백엔드의 최대 동기화 지연보다 길게 설정합니다. `recipes.synced_at`은 백엔드가 해당 원천 버전을 성공 반영한 시각으로 기록합니다.
 
 ## 9. 모델 준비 상태 API
 
@@ -655,6 +787,102 @@ AI와 백엔드의 데이터베이스 대리키는 공유하지 않습니다. �
 | `models` | 원격 추론 모드에서는 `remoteInference`(Worker `/health/ready` 결과) 하나. 로컬 추론 모드에서는 `ocr`, `ollama`, `inputClassifier` |
 
 모델 버전은 이 응답이 아니라 분석 결과의 `modelTrace`로 확인합니다. Worker의 `ollama` 준비 여부는 모델이 설치돼 있는지만 확인하므로, 첫 요청의 콜드 스타트를 막으려면 Worker 시작 스크립트의 모델 워밍업(`WARM_MODEL_ON_START=true`)이 끝난 뒤 트래픽을 보냅니다.
+
+FastAPI health 응답은 다음과 같습니다. `/health/live`만 인증 없이 호출할 수 있고,
+`/health/ready`는 `X-Internal-API-Key`가 필요합니다.
+
+```json
+{"status": "ok"}
+```
+
+```json
+{"ready": true, "models": {"remoteInference": true}}
+```
+
+`/health/ready`는 모든 모델이 준비되면 HTTP `200`, 하나라도 준비되지 않으면 같은 응답 구조로
+HTTP `503`을 반환합니다.
+
+### 9.1 GPU Worker 내부 추론 API
+
+`POST /internal/v1/infer`는 EC2 FastAPI만 호출하는 내부 API입니다. 요청 헤더의
+`X-Worker-API-Key`를 Worker의 `WORKER_API_KEY`와 비교하며, 운영 환경에서는 키가 없거나 다르면
+`401 UNAUTHORIZED_SERVICE`를 반환합니다.
+
+#### 요청
+
+```json
+{
+  "requestId": "remote_72d88f091e4062e4",
+  "imageUrl": "https://example-bucket.s3.ap-northeast-2.amazonaws.com/uploads/example.jpg?...",
+  "sha256": "72d88f091e4062e4f02c8fcbb0fd30b27a657e3250f574d9050875caa10f3260",
+  "inputHint": "AUTO"
+}
+```
+
+| 필드 | 필수 | 제약 |
+| --- | --- | --- |
+| `requestId` | Y | 빈 문자열 불가, 최대 100자 |
+| `imageUrl` | Y | 빈 문자열 불가, 최대 2,048자. Worker 허용 호스트의 URL이어야 함 |
+| `sha256` | Y | 이미지 바이트의 64자리 SHA-256 |
+| `inputHint` | Y | `AUTO`, `RECEIPT`, `PRODUCT` |
+
+#### 응답
+
+```json
+{
+  "inputPrediction": {
+    "value": "RECEIPT",
+    "confidence": 0.96,
+    "margin": 0.72,
+    "accepted": true
+  },
+  "width": 1080,
+  "height": 1920,
+  "lines": [
+    {
+      "lineNo": 1,
+      "text": "상품명 수량 금액",
+      "confidence": 0.98,
+      "box": [[120.0, 300.0], [900.0, 300.0], [900.0, 350.0], [120.0, 350.0]]
+    },
+    {
+      "lineNo": 2,
+      "text": "서울우유 1L",
+      "confidence": 0.95,
+      "box": [[120.0, 380.0], [900.0, 380.0], [900.0, 430.0], [120.0, 430.0]]
+    }
+  ],
+  "modelCandidates": [
+    {
+      "lineNo": 2,
+      "normalizedName": "서울우유",
+      "category": "DAIRY",
+      "confidence": 0.91,
+      "reason": "model_inference"
+    }
+  ],
+  "diagnostics": {
+    "workerQueueWaitMs": 0.2,
+    "downloadMs": 85.4,
+    "inputClassifierMs": 10.5,
+    "ocrQueueWaitMs": 0.0,
+    "ocrMs": 2450.1,
+    "llmQueueWaitMs": 0.0,
+    "llmMs": 760.3,
+    "workerTotalMs": 3312.7
+  }
+}
+```
+
+`inputPrediction`은 분류기를 사용하지 않았거나 결과를 만들 수 없으면 `null`일 수 있습니다.
+`lines`, `modelCandidates`, `diagnostics`는 항상 키를 반환하며 결과가 없으면 각각 빈 배열·빈 객체입니다.
+`box`는 OCR 좌표가 없으면 빈 배열입니다. 이 Worker 응답은 백엔드에 직접 전달하지 않고 EC2
+FastAPI가 PostgreSQL 참조 조회, 소비기한 정책과 최종 API 검증을 적용한 뒤 `AnalysisResult`로
+변환합니다.
+
+Worker의 `GET /health/live`는 `{"live": true}`, `GET /health/ready`는
+`{"ready": boolean, "models": object}`를 반환하며 두 health endpoint는 현재 인증하지 않습니다.
+사용자 네트워크에 직접 노출하지 않고 RunPod 프록시·방화벽 범위에서 운영해야 합니다.
 
 ## 10. 오류 처리
 
@@ -692,7 +920,7 @@ AI와 백엔드의 데이터베이스 대리키는 공유하지 않습니다. �
 
 | 작업 결과 | 발생 조건 | 서비스 대응 |
 | --- | --- | --- |
-| `COMPLETED` + `documentType=OTHER` + 빈 `items` | 비대상 또는 식재료 근거 없음. 현재 구현은 `UNRECOGNIZED` 항목을 만들지 않음 | 재촬영·직접 입력 안내 |
+| `COMPLETED` + `documentType=OTHER` + 빈 `items` | 비대상 또는 식재료 근거 없음 | 재촬영·직접 입력 안내 |
 | `COMPLETED` + `NEEDS_REVIEW` | 일부 값 누락, 흐림, 모델 충돌 | 확인 가능한 후보와 수정 화면 제공 |
 | `FAILED` + `MODEL_UNAVAILABLE` | OCR·Gemma를 실행할 수 없거나 응답을 해석하지 못함 | 직접 입력 제공, 재시도 가능 여부 표시 |
 | `FAILED` + `DEPENDENCY_UNAVAILABLE` | S3 읽기·서명 URL 생성 실패, GPU Worker 5xx·타임아웃·연결 실패 | 같은 이미지로 새 요청 또는 직접 입력 안내 |
@@ -702,7 +930,7 @@ AI와 백엔드의 데이터베이스 대리키는 공유하지 않습니다. �
 
 `retryable=true`인 오류는 AI 서버가 같은 작업 안에서 1초 뒤 한 번 더 전체 분석을 실행하고, 그래도 실패하면 `FAILED`로 기록합니다. 비식품·비대상 이미지는 `FAILED`가 아니라 `COMPLETED` + `documentType=OTHER` + 빈 `items`입니다.
 
-`GET /ai/v1/analyses/{analysisId}`는 작업이 정상적으로 조회되면 실패 작업도 HTTP `200`과 `status=FAILED`로 반환합니다. 분석 ID가 없거나 조회 서비스 자체가 장애인 경우에만 해당 HTTP 오류를 사용합니다.
+`GET /ai/v1/analyses/{analysis_id}`는 작업이 정상적으로 조회되면 실패 작업도 HTTP `200`과 `status=FAILED`로 반환합니다. 분석 ID가 없거나 조회 서비스 자체가 장애인 경우에만 해당 HTTP 오류를 사용합니다.
 
 실패 응답 형식은 5.2절의 실패 예시와 같습니다.
 
