@@ -217,7 +217,7 @@ UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
 
 #### 요청 본문
 
-콜백 본문은 5.2절 GET 응답보다 단순한 평면 구조입니다. GET 응답의 출처·신뢰도·근거 문자열·확인 사유는 콜백에 포함하지 않으며, 필요하면 백엔드가 GET으로 조회합니다.
+콜백 본문은 5.2절 GET 응답보다 단순한 평면 구조입니다. GET 응답의 출처·신뢰도·근거 문자열은 제외하지만, 항목별 확인 사유인 `reviewReasons`는 같은 구조로 포함합니다.
 
 | 필드 | 타입 | null | AI가 채우는 값 |
 | --- | --- | --- | --- |
@@ -239,6 +239,7 @@ UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
 | `items[].expiration.date` | String | O | 이미지에서 읽은 소비기한 `YYYY-MM-DD`. 없으면 `null` |
 | `items[].expiration.dateType` | String | X | `USE_BY`, `UNKNOWN`, `ESTIMATED_CONSUMPTION_WINDOW`. 백엔드 명세의 `SELL_BY`는 AI가 만들지 않음 |
 | `items[].expiration.estimatedRange` | Object | O | 보관기간 규칙으로 추정한 `{from, to}`. 없으면 `null` |
+| `items[].reviewReasons` | Array | X | GET과 동일한 `{field, code, messages}` 객체 배열. 사유가 없으면 `[]` |
 | `error` | Object | O | `COMPLETED`이면 `null`, `FAILED`이면 `{code, message, retryable, retryAfterMs}`. 재시도할 수 없는 오류는 `retryAfterMs=null` |
 
 백엔드 명세에 따라 인식하지 못한 값을 기본값으로 채우지 않습니다. GET 응답은 영수증에 수량이 없을 때 `quantity.value=1`(`source=BUSINESS_RULE`)을 제안하지만, 콜백에서는 이 값을 `null`로 보내고 그 항목을 `NEEDS_REVIEW`로 표시합니다. AI 서버는 보내기 전에 `status`와 `result`·`error` 조합, `estimatedRange.from ≤ to`, 양수 중량을 스키마로 검증하며, 콜백 생성·전송 중 오류가 나도 분석 결과는 유지되고 다음 작업 처리는 계속됩니다.
@@ -264,7 +265,12 @@ UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
           "date": null,
           "dateType": "ESTIMATED_CONSUMPTION_WINDOW",
           "estimatedRange": {"from": "2026-10-15", "to": "2026-10-31"}
-        }
+        },
+        "reviewReasons": [
+          {"field": "ITEM", "code": "ITEM_REVIEW_REQUIRED", "messages": ["현재 영수증 모델은 사용자 확인이 필요합니다."]},
+          {"field": "EXPIRATION", "code": "EXPIRATION_NOT_FOUND", "messages": ["영수증에서 확정 가능한 소비기한을 찾지 못했습니다."]},
+          {"field": "EXPIRATION", "code": "EXPIRATION_ESTIMATED", "messages": ["표시된 소비기한이 없어 보관 조건을 기준으로 예상했습니다."]}
+        ]
       },
       {
         "itemId": "item_002",
@@ -275,7 +281,11 @@ UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
         "measureType": "COUNT",
         "quantity": 1,
         "weight": {"value": null, "unit": "NONE"},
-        "expiration": {"date": null, "dateType": "UNKNOWN", "estimatedRange": null}
+        "expiration": {"date": null, "dateType": "UNKNOWN", "estimatedRange": null},
+        "reviewReasons": [
+          {"field": "ITEM", "code": "ITEM_REVIEW_REQUIRED", "messages": ["현재 영수증 모델은 사용자 확인이 필요합니다."]},
+          {"field": "EXPIRATION", "code": "EXPIRATION_NOT_FOUND", "messages": ["영수증에서 확정 가능한 소비기한을 찾지 못했습니다."]}
+        ]
       }
     ]
   },
@@ -449,9 +459,29 @@ AI 서버는 접수 단계에서 요청 형식·인증·멱등성만 검사하�
 | `quantity` | `{value, source, confidence}` 또는 `null`. `COUNT`는 항상 있고, `WEIGHT`는 영수증 수량 열을 읽은 경우에만 구매 개수로 채움(3.4절) |
 | `weight` | `{value, unit, source, confidence, evidenceText}`. `COUNT`이면 `value=null`, `unit=NONE` |
 | `expiration` | `{date, dateType, source, confidence, evidenceText, estimatedRange, assumptions, evidenceIds}`. 모든 키가 항상 존재 |
-| `reviewReasons` | 사용자에게 보여줄 확인 사유 문자열 배열 |
+| `reviewReasons` | 항목별 확인 사유 객체 배열. 확인 사유가 없으면 빈 배열 |
 
 `expiration.dateType`은 `USE_BY`(이미지에 표시된 소비기한·유통기한, `date` 채움), `ESTIMATED_CONSUMPTION_WINDOW`(보관기간 규칙 추정, `date=null`, `estimatedRange` 채움), `UNKNOWN`(근거 없음) 중 하나입니다.
+
+#### 확인 사유(`reviewReasons[]`) 필드
+
+`name.value`는 해당 `items[]` 객체가 어떤 상품인지 나타냅니다. `reviewReasons[].field`는 그 상품의 어느 값을 확인해야 하는지 구분하며, 상품을 다시 식별하는 필드가 아닙니다.
+
+| 필드 | 형식 | 설명 |
+| --- | --- | --- |
+| `field` | enum | 확인할 대상. `ITEM`, `NAME`, `CATEGORY`, `STORAGE_TYPE`, `MEASURE_TYPE`, `QUANTITY`, `WEIGHT`, `EXPIRATION`, `IMAGE` 중 하나 |
+| `code` | enum | 프론트엔드·백엔드가 분기에 사용할 안정적인 확인 사유 코드 |
+| `messages` | string[] | 사용자에게 보여줄 설명. 최소 1개의 빈 문자열이 아닌 값 |
+
+| `code` | `field` | 의미 |
+| --- | --- | --- |
+| `ITEM_REVIEW_REQUIRED` | `ITEM` | 항목 전체에 대한 사용자 확인 필요 |
+| `IMAGE_QUALITY_REVIEW_REQUIRED` | `IMAGE` | 이미지 품질 문제로 결과 확인 필요 |
+| `EXPIRATION_NOT_FOUND` | `EXPIRATION` | 이미지에서 확정 가능한 소비기한을 찾지 못함 |
+| `EXPIRATION_ESTIMATED` | `EXPIRATION` | 보관 조건과 참고 규칙으로 소비 가능 기간을 추정함 |
+| `EXPIRATION_BASIS_FALLBACK` | `EXPIRATION` | 구매일·제조일이 없어 분석일을 추정 기준일로 사용함 |
+| `QUANTITY_DEFAULTED` | `QUANTITY` | 수량을 읽지 못해 1개를 기본 후보로 제안함 |
+| `CATEGORY_FUZZY_MATCHED` | `CATEGORY` | 유사 상품명을 기준으로 카테고리를 추정함 |
 
 #### 상품명 규칙
 
@@ -511,9 +541,21 @@ AI 서버는 접수 단계에서 요청 형식·인증·멱등성만 검사하�
           "evidenceIds": ["shelf-life-rule-31"]
         },
         "reviewReasons": [
-          "현재 영수증 모델은 사용자 확인이 필요합니다.",
-          "영수증에서 확정 가능한 소비기한을 찾지 못했습니다.",
-          "표시된 소비기한이 없어 보관 조건을 기준으로 예상했습니다. 출처: 식약처 소비기한 참고값(강화우유·유당분해우유 대리 적용, 흰우유 자체 기준 없음)"
+          {
+            "field": "ITEM",
+            "code": "ITEM_REVIEW_REQUIRED",
+            "messages": ["현재 영수증 모델은 사용자 확인이 필요합니다."]
+          },
+          {
+            "field": "EXPIRATION",
+            "code": "EXPIRATION_NOT_FOUND",
+            "messages": ["영수증에서 확정 가능한 소비기한을 찾지 못했습니다."]
+          },
+          {
+            "field": "EXPIRATION",
+            "code": "EXPIRATION_ESTIMATED",
+            "messages": ["표시된 소비기한이 없어 보관 조건을 기준으로 예상했습니다. 출처: 식약처 소비기한 참고값(강화우유·유당분해우유 대리 적용, 흰우유 자체 기준 없음)"]
+          }
         ]
       },
       {
@@ -542,8 +584,16 @@ AI 서버는 접수 단계에서 요청 형식·인증·멱등성만 검사하�
           "evidenceIds": []
         },
         "reviewReasons": [
-          "현재 영수증 모델은 사용자 확인이 필요합니다.",
-          "영수증에서 확정 가능한 소비기한을 찾지 못했습니다."
+          {
+            "field": "ITEM",
+            "code": "ITEM_REVIEW_REQUIRED",
+            "messages": ["현재 영수증 모델은 사용자 확인이 필요합니다."]
+          },
+          {
+            "field": "EXPIRATION",
+            "code": "EXPIRATION_NOT_FOUND",
+            "messages": ["영수증에서 확정 가능한 소비기한을 찾지 못했습니다."]
+          }
         ]
       }
     ],
@@ -590,7 +640,7 @@ AI 서버는 접수 단계에서 요청 형식·인증·멱등성만 검사하�
 
 AI 예상은 단일 확정 날짜보다 기간으로 반환합니다. `ingredients.expiration_date`는 `NOT NULL`이므로 서비스 백엔드는 예상 기간을 그대로 재고에 저장하지 않습니다. 사용자가 보관 방식과 개봉 여부를 확인하고 날짜 하나를 선택하거나 직접 입력한 뒤에만 재고를 생성합니다.
 
-추정 기준일은 영수증에서 읽은 구매일입니다. 구매일이 없거나, 미래 날짜이거나, 분석일보다 365일 넘게 오래됐으면 요청 `timezone` 기준 분석일을 임시 기준일로 사용합니다. 이 경우 신뢰도를 0.35로 낮추고 `assumptions`와 `reviewReasons`에 "분석일 기준의 참고 범위이며 확정 소비기한이 아님"을 명시합니다. 보관기간 규칙은 가공식품은 식약처 식품유형별 소비기한 참고값, 신선 농산물·육류는 USDA FoodKeeper를 쓰며, 신선식품 규칙은 항목 카테고리가 채소·과일·육류·수산일 때만 적용합니다. 규칙이 없는 상품은 `UNKNOWN`으로 남깁니다.
+추정 기준일은 영수증에서 읽은 구매일입니다. 구매일이 없거나, 미래 날짜이거나, 분석일보다 365일 넘게 오래됐으면 요청 `timezone` 기준 분석일을 임시 기준일로 사용합니다. 이 경우 신뢰도를 0.35로 낮추고 `assumptions`에 근거를 남기며, `reviewReasons`에 `field=EXPIRATION`, `code=EXPIRATION_BASIS_FALLBACK`으로 "분석일 기준의 참고 범위이며 확정 소비기한이 아님"을 명시합니다. 보관기간 규칙은 가공식품은 식약처 식품유형별 소비기한 참고값, 신선 농산물·육류는 USDA FoodKeeper를 쓰며, 신선식품 규칙은 항목 카테고리가 채소·과일·육류·수산일 때만 적용합니다. 규칙이 없는 상품은 `UNKNOWN`으로 남깁니다.
 
 영수증에 수량 표기가 없을 때 `measureType=COUNT`, `quantity.value=1`을 제안할 수 있지만 `source=BUSINESS_RULE`로 표시합니다. 기본값을 영수증에서 직접 읽은 값처럼 표시하지 않습니다.
 

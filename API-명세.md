@@ -62,6 +62,7 @@ POST /api/v1/internal/image-analyses/callback
 | quantity | Integer | O | O | COUNT에서 인식한 개수는 1~100. 수량 미인식 또는 COUNT가 아니면 null |
 | weight | Object | O | X | 중량·용량 정보 |
 | expiration | Object | O | X | 소비기한 정보 |
+| reviewReasons | Array | O | X | 해당 상품에서 사용자가 확인할 사유 객체 목록. 없으면 빈 배열 |
 
 상품명은 원본 인식 상품명을 우선 사용한다. 원본 인식 상품명이 비어 있으면 정규화한 상품명을 사용한다. 둘 다 비어 있으면 name은 null로 전달한다.
 
@@ -84,6 +85,26 @@ POST /api/v1/internal/image-analyses/callback
 
 - 예상 기간의 시작일은 종료일보다 늦을 수 없다.
 - 예상 기간은 확정 소비기한과 구분한다.
+
+### 확인 사유: reviewReasons[]
+
+`name`은 어떤 상품인지 나타내고, `field`는 그 상품의 어느 값을 확인할지 나타낸다.
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| field | String | O | `ITEM`, `NAME`, `CATEGORY`, `STORAGE_TYPE`, `MEASURE_TYPE`, `QUANTITY`, `WEIGHT`, `EXPIRATION`, `IMAGE` |
+| code | String | O | 확인 사유를 구분하는 안정적인 코드 |
+| messages | Array | O | 사용자에게 보여줄 문구. 빈 문자열이 아닌 문자열 최소 1개 |
+
+| code | field | 의미 |
+|---|---|---|
+| `ITEM_REVIEW_REQUIRED` | `ITEM` | 항목 전체 확인 필요 |
+| `IMAGE_QUALITY_REVIEW_REQUIRED` | `IMAGE` | 이미지 품질 문제로 결과 확인 필요 |
+| `EXPIRATION_NOT_FOUND` | `EXPIRATION` | 확정 가능한 소비기한을 찾지 못함 |
+| `EXPIRATION_ESTIMATED` | `EXPIRATION` | 보관 조건과 참고 규칙으로 소비 가능 기간을 추정함 |
+| `EXPIRATION_BASIS_FALLBACK` | `EXPIRATION` | 구매일·제조일이 없어 분석일을 기준으로 사용함 |
+| `QUANTITY_DEFAULTED` | `QUANTITY` | 수량을 읽지 못해 1개를 기본 후보로 제안함 |
+| `CATEGORY_FUZZY_MATCHED` | `CATEGORY` | 유사 상품명으로 카테고리를 추정함 |
 
 ### 분석 실패: error
 
@@ -132,7 +153,7 @@ error.retryable은 실패한 분석을 다시 실행할 수 있는지에 대한 
 {
   "analysisId": "ai-analysis-1",
   "status": "COMPLETED",
-  "completedAt": "2026-10-08T10:00:00+09:00",
+  "completedAt": "2026-10-08T01:00:00Z",
   "result": {
     "documentType": "RECEIPT",
     "items": [
@@ -152,7 +173,14 @@ error.retryable은 실패한 분석을 다시 실행할 수 있는지에 대한 
           "date": null,
           "dateType": "UNKNOWN",
           "estimatedRange": null
-        }
+        },
+        "reviewReasons": [
+          {
+            "field": "EXPIRATION",
+            "code": "EXPIRATION_NOT_FOUND",
+            "messages": ["영수증에서 확정 가능한 소비기한을 찾지 못했습니다."]
+          }
+        ]
       }
     ]
   },
@@ -168,7 +196,7 @@ error.retryable은 실패한 분석을 다시 실행할 수 있는지에 대한 
 {
   "analysisId": "ai-analysis-4",
   "status": "COMPLETED",
-  "completedAt": "2026-10-08T10:00:00+09:00",
+  "completedAt": "2026-10-08T01:00:00Z",
   "result": {
     "documentType": "RECEIPT",
     "items": [
@@ -188,7 +216,19 @@ error.retryable은 실패한 분석을 다시 실행할 수 있는지에 대한 
           "date": null,
           "dateType": "UNKNOWN",
           "estimatedRange": null
-        }
+        },
+        "reviewReasons": [
+          {
+            "field": "QUANTITY",
+            "code": "QUANTITY_DEFAULTED",
+            "messages": ["수량을 확인해 주세요."]
+          },
+          {
+            "field": "EXPIRATION",
+            "code": "EXPIRATION_NOT_FOUND",
+            "messages": ["영수증에서 확정 가능한 소비기한을 찾지 못했습니다."]
+          }
+        ]
       }
     ]
   },
@@ -209,7 +249,7 @@ error.retryable은 실패한 분석을 다시 실행할 수 있는지에 대한 
 {
   "analysisId": "ai-analysis-2",
   "status": "COMPLETED",
-  "completedAt": "2026-10-08T10:00:00+09:00",
+  "completedAt": "2026-10-08T01:00:00Z",
   "result": {
     "documentType": "RECEIPT",
     "items": []
@@ -224,7 +264,7 @@ error.retryable은 실패한 분석을 다시 실행할 수 있는지에 대한 
 {
   "analysisId": "ai-analysis-3",
   "status": "FAILED",
-  "completedAt": "2026-10-08T10:00:00+09:00",
+  "completedAt": "2026-10-08T01:00:00Z",
   "result": null,
   "error": {
     "code": "MODEL_UNAVAILABLE",
