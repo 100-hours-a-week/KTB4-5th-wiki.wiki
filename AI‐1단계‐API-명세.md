@@ -1,6 +1,6 @@
 # 단계 1: 모델 API 설계
 
-> `/ai/v1/analyses`, 결과 조회, 모델 상태, health, 개발용 `/test`, 완료 콜백과 Worker
+> `/ai/v1/analyses`, 결과 조회, 모델 상태, health, 완료 콜백과 Worker
 > `/internal/v1/infer`를 서비스 계약으로 사용합니다. 운영 GPU 경로는 RunPod를 사용하고 Colab은
 > 호환성·성능 측정 환경으로만 사용합니다.
 
@@ -199,7 +199,7 @@ UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
 | `GET` | `/health/live` | 프로세스 생존 확인. 인증 없음 |
 | `GET` | `/health/ready` | 모델 포함 준비 상태. 준비되면 `200`, 아니면 `503` |
 
-`/health/live`를 제외한 모든 엔드포인트는 `X-Internal-API-Key` 헤더로 서비스 간 인증을 합니다. 개발 환경에서만 `ENABLE_TEST_PAGE=true`로 인증 없는 `/test` 업로드 화면을 열 수 있으며, 운영(`APP_ENV=production`)에서는 이 설정이면 서버가 시작되지 않습니다.
+`/health/live`를 제외한 모든 엔드포인트는 `X-Internal-API-Key` 헤더로 서비스 간 인증을 합니다.
 
 이미지는 AI API에 Base64로 직접 전달하지 않습니다. 서비스 백엔드가 접근 시간이 제한된 저장소 참조를 전달하여 요청 크기와 메모리 사용량을 줄입니다.
 
