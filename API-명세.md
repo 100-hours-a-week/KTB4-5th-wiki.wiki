@@ -93,8 +93,13 @@ POST /api/v1/internal/image-analyses/callback
 | 필드 | 타입 | 필수 | 설명 |
 |---|---|---|---|
 | field | String | O | `ITEM`, `NAME`, `CATEGORY`, `STORAGE_TYPE`, `MEASURE_TYPE`, `QUANTITY`, `WEIGHT`, `EXPIRATION`, `IMAGE` |
-| code | String | O | 확인 사유를 구분하는 안정적인 코드 |
-| messages | Array | O | 사용자에게 보여줄 문구. 빈 문자열이 아닌 문자열 최소 1개 |
+| code | String | O | 아래 목록에 정의한 확인 사유 코드 |
+| messages | Array<String> | O | 사용자에게 보여줄 문구. null·공백만 있는 문자열을 허용하지 않으며 최소 1개 필요 |
+
+- `reviewReasons`와 각 사유의 `field`, `code`, `messages`는 null을 허용하지 않는다.
+- 확인할 사유가 없으면 `reviewReasons: []`로 전달한다. 사유가 있으면 `messages`를 빈 배열로 보내지 않는다.
+- 안내 문구 필드 이름은 `messages`이며, 단일 문자열인 `message`를 사용하지 않는다.
+- 하나의 항목에 여러 사유를 담을 수 있고, 하나의 사유에 여러 메시지를 담을 수 있다.
 
 | code | field | 의미 |
 |---|---|---|
@@ -389,3 +394,47 @@ category는 String으로 전달해 주세요.
   "category": "DAIRY"
 }
 ```
+
+## 7. 프론트 분석 결과 조회의 확인 사유
+
+```http
+GET /api/v1/image-analyses/{analysisId}
+```
+
+프론트 응답의 `data.results[].items[].reviewReasons`는 콜백의 `result.items[].reviewReasons`와 같은
+`{field, code, messages}` 객체 배열을 사용한다. 기존 문자열 배열(`string[]`)을 객체 배열로 변경한다.
+위의 필수 필드·enum·메시지 제약을 동일하게 적용하며, 사유와 메시지의 순서를 보존한다.
+사유가 있는 배열을 빈 배열로 대체하거나 여러 메시지를 하나의 문자열로 합치지 않는다.
+
+### 항목 응답 예시
+
+```json
+{
+  "itemId": "item_001",
+  "displayStatus": "NEEDS_REVIEW",
+  "name": "서울우유",
+  "category": "DAIRY",
+  "storageType": "REFRIGERATED",
+  "measureType": "COUNT",
+  "quantity": 2,
+  "weight": {"value": null, "unit": "NONE"},
+  "expiration": null,
+  "reviewReasons": [
+    {
+      "field": "EXPIRATION",
+      "code": "EXPIRATION_ESTIMATED",
+      "messages": ["표시된 소비기한이 없어 보관 조건을 기준으로 예상했습니다."]
+    }
+  ]
+}
+```
+
+- `itemId`는 해당 분석 안의 항목을 식별한다. `field`는 그 항목에서 확인할 입력값을 구분한다.
+- 사유별 동작은 `code`로 구분하고, 사용자 안내에는 `messages`를 사용한다.
+- 사유가 없는 항목도 `reviewReasons`를 생략하거나 null로 보내지 않고 `[]`를 반환한다.
+- 이번 변경은 항목의 검토 사유 계약이다. 최종 재고 등록에는 사용자가 확정한 날짜를 전달한다.
+
+이 조회 응답 변경은 BE `reviewReasons` 계약 반영 PR이 적용된 뒤 제공한다.
+콜백 수신·Redis 저장·저장 결과 조회 연결은 후속 BE 구현에서 같은 형식을 사용한다.
+
+근거: [AI 1단계 API 명세의 콜백 및 확인 사유 계약](https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/AI%E2%80%901%EB%8B%A8%EA%B3%84%E2%80%90API-%EB%AA%85%EC%84%B8), 확인일 2026-10-13.
