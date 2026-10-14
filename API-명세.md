@@ -46,8 +46,10 @@ POST /api/v1/internal/image-analyses/callback
 
 | 필드 | 타입 | 필수 | 설명 |
 |---|---|---|---|
-| documentType | String | O | RECEIPT 또는 OTHER |
+| documentType | String | O | RECEIPT, PRODUCT 또는 OTHER |
 | items | Array | O | 인식 항목 목록 |
+
+`PRODUCT` 결과도 콜백으로 수신·보관한다. v2에서 PRODUCT 사용자 기능을 제공한다는 의미는 아니다.
 
 ### 인식 항목: result.items[]
 
@@ -78,13 +80,14 @@ POST /api/v1/internal/image-analyses/callback
 | 필드 | 타입 | 필수 | null 허용 | 설명 |
 |---|---|---|---|---|
 | date | String | O | O | YYYY-MM-DD. 확인되지 않으면 null |
-| dateType | String | O | X | USE_BY, SELL_BY, UNKNOWN, ESTIMATED_CONSUMPTION_WINDOW |
+| dateType | String | O | X | USE_BY, UNKNOWN, ESTIMATED_CONSUMPTION_WINDOW |
 | estimatedRange | Object | O | O | 예상 기간. 없으면 null |
 | estimatedRange.from | String | 조건부 | X | 예상 기간이 있을 때 필수. YYYY-MM-DD |
 | estimatedRange.to | String | 조건부 | X | 예상 기간이 있을 때 필수. YYYY-MM-DD |
 
 - 예상 기간의 시작일은 종료일보다 늦을 수 없다.
 - 예상 기간은 확정 소비기한과 구분한다.
+- `dateType`은 AI가 반환하는 세 값만 수신한다. `USE_BY`는 이미지에서 확인한 날짜, `ESTIMATED_CONSUMPTION_WINDOW`는 예상 기간, `UNKNOWN`은 근거가 없는 경우다.
 
 ### 확인 사유: reviewReasons[]
 
