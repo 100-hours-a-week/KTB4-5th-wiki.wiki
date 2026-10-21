@@ -147,7 +147,7 @@ Phoenix, Prometheus와 Grafana를 AI 모델 인스턴스에 함께 배치할지�
 
 Prometheus label은 `model`, `model_version`, `prompt_version`, `stage`, `status`, `error_code`처럼 값의 종류가 제한된 항목만 허용합니다. `analysisId`, `requestId`, 사용자 ID, 재료명과 원문을 label로 넣지 않습니다. 개별 요청 연결은 Phoenix의 trace ID를 사용합니다.
 
-구체적인 경고 임계값은 부하 측정 전에는 정하지 않습니다. 초기 대시보드는 큐 대기시간, 전체 분석시간, Ollama 입력·출력 토큰, prompt TPS, generation TPS, 모델 적재시간, 오류율, 프로세스 메모리와 외부 API 호출량을 함께 표시합니다. 로그에는 원본 영수증, 인증정보, 전체 OCR, 사용자 재고 스냅샷을 남기지 않습니다.
+구체적인 경고 임계값은 부하 측정 전에는 정하지 않습니다. 초기 대시보드는 큐 대기시간, 전체 분석시간, Ollama 입력·출력 토큰, prompt TPS, generation TPS, 모델 적재시간, 오류율, 프로세스 메모리와 외부 API 호출량을 함께 표시합니다. 로그에는 원본 영수증, 인증정보, 전체 OCR, 사용자가 확정한 재고 스냅샷을 남기지 않습니다. 다만 콜백 연동 장애 추적을 위해 AI가 백엔드로 보낸 상품 후보 요약은 14일 이하로 보관합니다(1단계 11절).
 
 ## 8. 부하·장애·동기화 검증
 

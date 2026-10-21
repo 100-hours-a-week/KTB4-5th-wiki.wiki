@@ -207,7 +207,7 @@ UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
 
 분석이 끝나면(`COMPLETED` 또는 `FAILED`) AI 서버가 백엔드로 결과를 보냅니다. 이 콜백의 계약은 백엔드가 소유한 [재고 인식 결과 콜백 API 명세](https://github.com/100-hours-a-week/KTB4-5th-wiki/wiki/API-%EB%AA%85%EC%84%B8)를 기준으로 하며, 아래는 AI 쪽 구현이 그 명세를 어떻게 채우는지 정리한 것입니다. 주소는 환경설정(`CALLBACK_URL`)으로 고정하며 클라이언트가 요청마다 지정하지 않습니다.
 
-운영(`APP_ENV=production`)에서는 `CALLBACK_URL`과 `CALLBACK_API_KEY`가 모두 필수이며, 하나라도 없으면 서버가 시작되지 않습니다. 콜백 생성 시 `COMPLETED`는 `result`만, `FAILED`는 `error`만 갖도록 검증합니다. 종료됐지만 결과가 없는 내부 비정상 상태는 `FAILED`·`INTERNAL_ERROR`로 정규화합니다. `estimatedRange.from`은 `to`보다 늦을 수 없고, `weight.value`가 있으면 0보다 커야 합니다.
+운영(`APP_ENV=production`)에서는 `CALLBACK_URL`과 `CALLBACK_API_KEY`가 모두 필수이며, 하나라도 없으면 서버가 시작되지 않습니다. 콜백 생성 시 `COMPLETED`는 `result`만, `FAILED`는 `error`만 갖도록 검증합니다. 종료됐지만 결과가 없는 내부 비정상 상태는 `FAILED`·`INTERNAL_ERROR`로 정규화합니다. `estimatedRange.from`은 `to`보다 늦을 수 없고, `quantity`와 `weight.value`는 0 이상이어야 합니다.
 
 | 항목 | 값 |
 | --- | --- |
@@ -228,21 +228,21 @@ UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
 | `result.documentType` | String | X | `RECEIPT`, `PRODUCT`, `OTHER` |
 | `result.items[]` | Array | X | 인식 항목. 없으면 빈 배열 |
 | `items[].itemId` | String | X | 분석 안에서 항목을 구분하는 ID(`item_001`부터) |
-| `items[].displayStatus` | String | X | GET 값 그대로. 단 측정 방식에 필요한 값이 없으면(`COUNT`인데 `quantity=null`, `WEIGHT`인데 `weight.value=null`) `NEEDS_REVIEW` |
+| `items[].displayStatus` | String | X | GET 값 그대로. 단 측정 방식에 필요한 값이 없으면(`COUNT`인데 `quantity=0`, `WEIGHT`인데 `weight.value=0`) `NEEDS_REVIEW` |
 | `items[].name` | String | O | `name.value`(원본 인식명) → 없으면 `name.normalizedValue` → 둘 다 없으면 `null` |
 | `items[].category` | String | O | 6절 목록의 11개 카테고리 값 |
 | `items[].storageType` | String | O | `REFRIGERATED` 또는 `FROZEN` |
 | `items[].measureType` | String | O | `COUNT` 또는 `WEIGHT` |
-| `items[].quantity` | Integer | O | `COUNT`이고 영수증·포장에서 읽은 개수(1~100)만. 규칙 기본값으로 제안한 수량과 `WEIGHT` 항목은 `null` |
-| `items[].weight.value` | Number | O | `WEIGHT`의 중량·용량(양수). 0 이하이거나 `COUNT`이면 `null`. `트랜스지방 0g` 같은 0 표기는 포장 용량으로 읽지 않음 |
-| `items[].weight.unit` | String | O | `WEIGHT`이면 `G`·`ML`(값이 없으면 `null`), `COUNT`이면 `NONE` |
+| `items[].quantity` | Integer | X | GET의 `quantity.value`(0~100). `COUNT`·`WEIGHT` 모두 보내며, 규칙 기본값(`BUSINESS_RULE`)으로 제안한 수량도 검토 후보로 보냄. 수량 정보가 없으면 `0` |
+| `items[].weight.value` | Number | X | `WEIGHT`의 중량·용량. 읽지 못했거나 0 이하이거나 `COUNT`이면 `0`. `트랜스지방 0g` 같은 0 표기는 포장 용량으로 읽지 않음 |
+| `items[].weight.unit` | String | X | `WEIGHT`이면 `G`·`ML`, 중량을 읽지 못했거나 `COUNT`이면 `NONE` |
 | `items[].expiration.date` | String | O | 이미지에서 읽은 소비기한 `YYYY-MM-DD`. 없으면 `null` |
 | `items[].expiration.dateType` | String | X | `USE_BY`, `UNKNOWN`, `ESTIMATED_CONSUMPTION_WINDOW`. 백엔드 명세의 `SELL_BY`는 AI가 만들지 않음 |
 | `items[].expiration.estimatedRange` | Object | O | 보관기간 규칙으로 추정한 `{from, to}`. 없으면 `null` |
 | `items[].reviewReasons` | Array | X | GET과 동일한 `{field, code, messages}` 객체 배열. 사유가 없으면 `[]` |
 | `error` | Object | O | `COMPLETED`이면 `null`, `FAILED`이면 `{code, message, retryable, retryAfterMs}`. 재시도할 수 없는 오류는 `retryAfterMs=null` |
 
-백엔드 명세에 따라 인식하지 못한 값을 기본값으로 채우지 않습니다. GET 응답은 영수증에 수량이 없을 때 `quantity.value=1`(`source=BUSINESS_RULE`)을 제안하지만, 콜백에서는 이 값을 `null`로 보내고 그 항목을 `NEEDS_REVIEW`로 표시합니다. AI 서버는 보내기 전에 `status`와 `result`·`error` 조합, `estimatedRange.from ≤ to`, 양수 중량을 스키마로 검증하며, 콜백 생성·전송 중 오류가 나도 분석 결과는 유지되고 다음 작업 처리는 계속됩니다.
+인식하지 못한 수량·중량은 `null` 대신 `0`(중량 단위는 `NONE`)으로 보냅니다. GET 응답이 영수증에 수량이 없어 `quantity.value=1`(`source=BUSINESS_RULE`)을 제안한 경우 콜백에도 그 값을 사용자가 검토할 후보로 그대로 보내며, 값의 출처와 확인 필요 여부는 `reviewReasons`가 설명합니다. 측정 방식에 필요한 값이 `0`이면 그 항목은 `NEEDS_REVIEW`로 표시합니다. AI 서버는 보내기 전에 `status`와 `result`·`error` 조합, `estimatedRange.from ≤ to`, 0 이상의 수량·중량을 스키마로 검증하며, 콜백 생성·전송 중 오류가 나도 분석 결과는 유지되고 다음 작업 처리는 계속됩니다.
 
 ```json
 {
@@ -259,7 +259,7 @@ UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
         "category": "DAIRY",
         "storageType": "REFRIGERATED",
         "measureType": "WEIGHT",
-        "quantity": null,
+        "quantity": 1,
         "weight": {"value": 1000.0, "unit": "ML"},
         "expiration": {
           "date": null,
@@ -280,7 +280,7 @@ UNRECOGNIZED > NEEDS_REVIEW > AI_ESTIMATED > RECOGNIZED
         "storageType": "REFRIGERATED",
         "measureType": "COUNT",
         "quantity": 1,
-        "weight": {"value": null, "unit": "NONE"},
+        "weight": {"value": 0, "unit": "NONE"},
         "expiration": {"date": null, "dateType": "UNKNOWN", "estimatedRange": null},
         "reviewReasons": [
           {"field": "ITEM", "code": "ITEM_REVIEW_REQUIRED", "messages": ["현재 영수증 모델은 사용자 확인이 필요합니다."]},
@@ -995,7 +995,8 @@ EC2 FastAPI는 `X-Worker-API-Key`로 GPU Worker를 호출합니다. EC2의
 - AI API는 사설 네트워크 또는 서비스 간 인증을 통해서만 호출합니다.
 - PWA 업로드 주소는 짧게 만료시키고, 분석 요청에는 서버가 소유권을 확인한 객체 키만 사용합니다. FastAPI는 허용 접두어(`uploads/`)의 객체만 받아들이고, 작업을 처리할 때 10분짜리 S3 GET 서명 URL을 만들어 GPU Worker에 전달합니다. Worker는 허용 호스트(`WORKER_ALLOWED_IMAGE_HOSTS`)의 HTTPS URL만 내려받고 사설·루프백 주소는 차단하며, `X-Worker-API-Key`로 EC2와 인증합니다.
 - 영수증 OCR 결과는 후처리 전에 카드번호(13~19자리 숫자열)와 휴대전화·유선 전화번호 패턴을 `[REDACTED]`로 마스킹합니다. 주소와 멤버십 번호는 현재 패턴 마스킹 대상이 아니며, 일반 로그에는 OCR 원문과 `evidenceText`를 남기지 않는 방식으로 보호합니다.
-- 로그에는 원본 이미지, 인증 토큰, 전체 OCR 문자열을 남기지 않습니다.
+- 로그에는 원본 이미지와 서명 URL, 인증 토큰, SHA-256, 전체 OCR 문자열과 `evidenceText`를 남기지 않습니다.
+- 콜백 연동 장애를 추적하기 위해 백엔드로 보낸 콜백 본문 요약(분석 ID·상태·문서 유형과 상품별 후보명·카테고리·보관 방식·측정 방식·수량·중량·소비기한·`reviewReasons`)과 백엔드가 거부한 응답 본문(최대 2,000자)은 로그에 남깁니다. 이 값은 사용자가 확정한 재고가 아니라 AI 후보값입니다. 날짜별 파일 로그와 CloudWatch Logs 모두 14일 이하로 보관하고 열람 권한은 운영 담당자로 제한합니다.
 - 모델 개선용 이미지의 수집은 동의 방식·보관기간·철회 절차와 저장소가 승인된 뒤에만 활성화합니다.
 - 모델 추적 정보에는 자체 모델·프롬프트·사전·정책 버전만 남기고 원본 입력과 전체 모델 출력을 저장하지 않습니다.
 
