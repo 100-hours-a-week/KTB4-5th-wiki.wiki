@@ -53,7 +53,7 @@ flowchart TD
 | 레시피 원본 | 출처 안정 ID·revision, 제목, 원천 재료명·측정량, 조리 단계, 이용 조건 | AI PostgreSQL이 소유. 식품안전나라 우선, TheMealDB 보조, Tavily 최종 검색. 물리 스키마는 미정 |
 | 추천 결과 캐시 | 냉장고 ID, 원본·정규화 재료 구성의 fingerprint, 추천 모드, 결과 | FastAPI 메모리에 저장하며 재시작 시 유실을 허용 |
 | 레시피 사본 | 백엔드 ERD의 `recipes`, `recipe_ingredients`, `recipe_steps` | 백엔드가 동기화 API를 읽어 MySQL에 반영 |
-| 사용자 피드백 | 원본 예측, 수정값, 동의 여부, 검수 상태 | 현재 ERD에 영속 테이블이 없으며 별도 스키마 승인 전까지 저장을 보장하지 않음 |
+| 사용자 피드백 | 원본 예측, 수정값, 동의 여부, 학습 상태 | AI PostgreSQL `receipt_ai.receipt_item_feedback`. 동의한 수정 중 서로 다른 냉장고 3곳 이상이 일치한 상품명·카테고리만 `learned_corrections`로 승격해 카탈로그 조회에 우선 사용 |
 
 검색 결과에는 단계 1과 같은 `evidenceIds`와 함께 `sourceVersion`, `retrievedAt`을 붙이는 내부 계약을 제안합니다. 원본 URL은 출처 관리에 보관하되, 접근 권한이 없는 원문이나 개인정보를 모델 입력에 포함하지 않습니다. 인터넷에서 찾았다는 이유만으로 학습·재배포 권한이 있다고 보지 않습니다.
 

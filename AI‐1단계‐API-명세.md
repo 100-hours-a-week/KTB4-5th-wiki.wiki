@@ -45,7 +45,7 @@ flowchart TD
     B --> I[(냉장고 재고)]
 ```
 
-그림에서는 전체 서비스 경계와 유형별 분기만 보여줍니다. 분석 작업의 큐·상태·결과는 단일 FastAPI 인스턴스의 메모리에만 존재하며 외부 작업 저장소에 영속화하지 않습니다. 레시피 원본은 AI PostgreSQL에서 관리하고, 백엔드 MySQL의 레시피 테이블은 동기화된 사본으로 사용합니다. 상품 카탈로그·별칭·보관기간 보조 자료는 AI PostgreSQL의 `receipt_ai` 스키마에 둡니다. 모델 추론은 원격 GPU Worker가 맡고, EC2 FastAPI는 큐·상태·후처리·콜백을 맡습니다.
+그림에서는 전체 서비스 경계와 유형별 분기만 보여줍니다. 분석 작업의 큐와 진행 상태는 단일 FastAPI 인스턴스의 메모리에만 존재합니다. 완료·실패한 분석 결과는 피드백 원본으로 쓰기 위해 AI PostgreSQL에도 저장합니다. 레시피 원본은 AI PostgreSQL에서 관리하고, 백엔드 MySQL의 레시피 테이블은 동기화된 사본으로 사용합니다. 상품 카탈로그·별칭·보관기간 보조 자료는 AI PostgreSQL의 `receipt_ai` 스키마에 둡니다. 모델 추론은 원격 GPU Worker가 맡고, EC2 FastAPI는 큐·상태·후처리·콜백을 맡습니다.
 
 AI Model API는 외부 사용자에게 직접 공개하지 않습니다. 인증, 냉장고 소유권 확인, 요청량 제한은 서비스 백엔드가 담당하고 AI API는 내부 서비스 인증을 통과한 요청만 받습니다.
 
@@ -99,7 +99,7 @@ EC2 CPU 단독 추론은 실측에서 OCR 메모리 증가와 Gemma 지연 때�
 | `expiration.date` | `ingredients.expiration_date` | 재고 저장 시 필수. AI가 확정하지 못하면 사용자가 날짜를 입력해야 저장 가능 |
 | `image.objectKey` | `ingredients.ingredient_image_key` | 사용자 확정 후 서비스가 필요할 때 복사·연결하며 최대 512자로 검증 |
 
-백엔드 MySQL ERD에는 분석 작업·피드백·상품·별칭·보관기간 테이블이 없습니다. 분석 작업·결과는 FastAPI 메모리에만 둡니다. 상품 카탈로그(식품안전나라 가공식품 DB 기반 약 23.8만 건과 큐레이션 항목)·별칭·보관기간 규칙(식약처 소비기한 참고값, USDA FoodKeeper)·레시피 원본은 AI PostgreSQL에서 관리합니다. 또한 백엔드 ERD에는 알레르기·비선호·취향 테이블이 없으므로 추천 API는 호출자가 전달한 제외 재료만 적용합니다.
+백엔드 MySQL ERD에는 분석 작업·피드백·상품·별칭·보관기간 테이블이 없습니다. 분석 작업의 큐와 진행 상태는 FastAPI 메모리에 두고, 완료·실패한 분석 결과와 사용자 피드백은 AI PostgreSQL(`receipt_ai`)에 저장합니다. 상품 카탈로그(식품안전나라 가공식품 DB 기반 약 23.8만 건과 큐레이션 항목)·별칭·보관기간 규칙(식약처 소비기한 참고값, USDA FoodKeeper)·레시피 원본은 AI PostgreSQL에서 관리합니다. 또한 백엔드 ERD에는 알레르기·비선호·취향 테이블이 없으므로 추천 API는 호출자가 전달한 제외 재료만 적용합니다.
 
 ### 2.3 현재 검증 상태가 API에 미치는 영향
 
@@ -418,7 +418,9 @@ AI 서버는 접수 단계에서 요청 형식·인증·멱등성만 검사하�
 
 내부 단계는 `QUEUED`, `CLASSIFYING`, `EXTRACTING`, `ENRICHING`, `VALIDATING`으로 추적합니다. PWA에는 내부 모델 이름을 노출하지 않습니다. 인메모리 큐에서 기다릴 때는 `QUEUED`, 소비자가 가져간 뒤에는 `PROCESSING`, 종료 후에는 `COMPLETED` 또는 `FAILED`로 보여줍니다. 별도 메시지 재전달이나 영속 단계 점유는 없으며 한 작업은 소비자 하나가 순서대로 처리합니다.
 
-`analysisId`, `requestId` 멱등성, 상태와 완료 결과의 유효 범위는 현재 FastAPI 프로세스 수명으로 제한됩니다. 재시작 뒤에는 기존 ID 조회가 `404 ANALYSIS_NOT_FOUND`가 될 수 있으며, 서비스 백엔드는 새 요청으로 다시 접수하거나 직접 입력을 제공합니다. 완료 결과는 완료 후 1시간(`ANALYSIS_RESULT_TTL_SECONDS=3600`) 동안 보관하며, 전체 1,000건(`ANALYSIS_RESULT_MAX_ENTRIES`)을 넘으면 오래된 완료 결과부터 지웁니다. 지운 뒤 조회하면 `404 ANALYSIS_NOT_FOUND`입니다.
+`requestId` 멱등성과 대기·처리 중인 작업 상태는 FastAPI 프로세스 수명으로 제한됩니다. 재시작 뒤 처리 중이던 작업은 `404 ANALYSIS_NOT_FOUND`가 될 수 있으며, 서비스 백엔드는 다시 접수하거나 직접 입력을 제공합니다. 재시작 뒤 같은 `requestId`로 다시 접수하면 새 `analysisId`가 발급되고, 이전 분석 이력은 새 분석으로 대체됩니다.
+
+완료·실패한 결과는 메모리에 완료 후 1시간(`ANALYSIS_RESULT_TTL_SECONDS=3600`), 최대 1,000건(`ANALYSIS_RESULT_MAX_ENTRIES`) 보관하고, 이와 별도로 AI PostgreSQL에 90일 보관합니다. 메모리에서 지워졌거나 재시작된 뒤에도 조회와 피드백은 PostgreSQL 이력으로 처리하며, 90일이 지나거나 PostgreSQL을 사용하지 않는 환경에서는 `404 ANALYSIS_NOT_FOUND`입니다.
 
 ### 5.2 분석 결과 조회
 
@@ -648,39 +650,98 @@ AI 예상은 단일 확정 날짜보다 기간으로 반환합니다. `ingredien
 
 `POST /ai/v1/analyses/{analysisId}/feedback`
 
+사용자가 분석 결과를 확인하고 재고로 등록하면, 백엔드는 그 분석 한 건의 항목별 처리 결과를 한 번에 보냅니다. AI는 원본 분석 결과와 사용자 확정값을 비교해 기록하고, **사용자가 AI 결과를 수정한 항목의 상품명·카테고리만** 학습 후보로 사용합니다.
+
+### 요청
+
 ```json
 {
-  "itemId": "item_101",
-  "action": "CORRECTED",
-  "confirmed": {
-    "name": "애호박",
-    "category": "VEGETABLE",
-    "storageType": "REFRIGERATED",
-    "measureType": "WEIGHT",
-    "quantity": null,
-    "weightValue": 500,
-    "weightUnit": "G",
-    "expirationDate": "2026-09-05",
-    "expirationSource": "USER_CONFIRMED"
-  },
-  "consentForModelImprovement": true
+  "refrigeratorId": 17,
+  "consentForModelImprovement": true,
+  "items": [
+    {
+      "itemId": "item_001",
+      "action": "CORRECTED",
+      "confirmed": {
+        "name": "해태 오사쯔",
+        "category": "PROCESSED_FOOD",
+        "storageType": "REFRIGERATED",
+        "measureType": "COUNT",
+        "quantity": 1,
+        "weightValue": null,
+        "weightUnit": "NONE",
+        "expirationDate": "2026-12-31"
+      }
+    },
+    {"itemId": "item_002", "action": "CONFIRMED"},
+    {"itemId": "item_003", "action": "DELETED"},
+    {
+      "action": "ADDED",
+      "confirmed": {
+        "name": "두부",
+        "category": "TOFU_BEAN",
+        "storageType": "REFRIGERATED",
+        "measureType": "COUNT",
+        "quantity": 1,
+        "expirationDate": "2026-12-31"
+      }
+    }
+  ]
 }
 ```
 
-피드백은 원본 추론 결과를 덮어쓰지 않고 `모델 예측`, `사용자 확정값`, `수정 차이`를 별도로 보관합니다. 물리 스키마·보관기간·동의 철회 정책은 데이터 거버넌스 정책으로 관리합니다.
+| 필드 | 필수 | 설명 |
+| --- | --- | --- |
+| `refrigeratorId` | O | 피드백을 보낸 냉장고. 학습 승격 시 서로 다른 사용자 수를 세는 기준 |
+| `consentForModelImprovement` | O | 모델 개선 동의. `false`이면 기록만 하고 학습하지 않음 |
+| `items[]` | O | 1~100개. 같은 `itemId`를 두 번 보낼 수 없음 |
+| `items[].action` | O | `CONFIRMED`(그대로 확정), `CORRECTED`(수정해서 확정), `ADDED`(사용자가 새로 추가), `DELETED`(사용자가 삭제) |
+| `items[].itemId` | 조건 | `ADDED`가 아니면 필수이며 분석 결과에 있는 ID여야 함. `ADDED`에는 보내지 않음 |
+| `items[].confirmed` | 조건 | `CORRECTED`·`ADDED`에만 보냄. 측정값 규칙은 ERD와 같음(`COUNT`는 `quantity` 1~100·`weightValue=null`·`weightUnit=NONE`, `WEIGHT`는 `quantity=null`·`weightValue>0`·`weightUnit=G\|ML`) |
 
-피드백이 정상적으로 기록되면 HTTP `201 Created`와 다음 응답을 반환합니다. `RECORDED`는 저장됐다는 뜻이며 학습 정답으로 승인됐다는 뜻이 아닙니다.
+### 응답
+
+처음 기록하면 HTTP `201 Created`, 같은 분석에 다시 보내면 새로 기록하지 않고 기존 기록을 HTTP `200 OK`로 반환합니다. `RECORDED`는 저장됐다는 뜻이며 학습에 반영됐다는 뜻이 아닙니다.
 
 ```json
 {
-  "feedbackId": "feedback_01JEXAMPLE",
+  "feedbackId": "fbk_3f2a9c1d0b7e4a6f8c2d1e0a",
   "analysisId": "ana_02JEXAMPLE",
   "status": "RECORDED",
   "modelImprovementConsent": true,
-  "trainingEligibility": "PENDING_REVIEW",
-  "recordedAt": "2026-08-31T10:22:00+09:00"
+  "items": [
+    {"itemId": "item_001", "action": "CORRECTED", "trainingEligibility": "PENDING_REVIEW"},
+    {"itemId": "item_002", "action": "CONFIRMED", "trainingEligibility": "NOT_ELIGIBLE"},
+    {"itemId": "item_003", "action": "DELETED", "trainingEligibility": "NOT_ELIGIBLE"},
+    {"itemId": null, "action": "ADDED", "trainingEligibility": "NOT_ELIGIBLE"}
+  ],
+  "recordedAt": "2026-10-22T10:22:00Z"
 }
 ```
+
+| `trainingEligibility` | 의미 |
+| --- | --- |
+| `NOT_ELIGIBLE` | 학습하지 않음. 수정이 아니거나(`CONFIRMED`·`ADDED`·`DELETED`), 동의하지 않았거나, 수량·중량·소비기한만 바꾼 경우 |
+| `PENDING_REVIEW` | 학습 후보. 다른 사용자의 같은 수정이 쌓이기를 기다림 |
+| `APPLIED` | 승격 기준을 넘어 학습 지식에 반영됨 |
+| `REJECTED` | 검수자가 학습에서 제외함 |
+
+### 학습 규칙
+
+- 학습 대상은 동의한 사용자가 `CORRECTED`로 보낸 항목 중 상품명이나 카테고리를 바꾼 항목뿐입니다. 새로 추가하거나 삭제한 상품은 AI 결과가 아닌 사용자 판단이라 학습하지 않아 지식 오염을 막습니다. 수량·중량·소비기한 수정은 파싱 규칙 평가용으로만 기록합니다.
+- 학습 키는 원본 항목의 OCR 원문(`name.evidenceText`)을 카탈로그 조회와 같은 규칙으로 정규화한 값입니다.
+- 같은 학습 키를 **서로 다른 냉장고 3곳 이상**이 같은 이름·카테고리로 고쳤고, 의견을 낸 냉장고 중 그 값의 비율이 **80% 이상**일 때만 학습 지식으로 승격합니다. 한 냉장고가 여러 번 보내도 한 표입니다. 기준은 `FEEDBACK_PROMOTION_MIN_SUPPORT`, `FEEDBACK_PROMOTION_MIN_AGREEMENT`로 조정합니다.
+- 승격된 지식은 상품 카탈로그 조회에서 별칭·표준명보다 먼저 사용됩니다. 영수증에서 이 지식으로 고른 상품은 OCR 원문 대신 사용자들이 고친 이름을 표시합니다. 기존 상품 카탈로그와 별칭은 바꾸지 않으므로 문제가 생기면 승격 지식만 비활성화합니다.
+- 피드백은 원본 분석 항목을 함께 보관하므로, 분석 결과 이력이 보관기간(90일)으로 삭제돼도 학습 근거가 남습니다.
+
+### 오류
+
+| HTTP | `error.code` | 상황 |
+| --- | --- | --- |
+| `400` | `INVALID_REQUEST` | 동작별 필드 조합 오류, 측정값 규칙 위반, 분석 결과에 없는 `itemId` |
+| `404` | `ANALYSIS_NOT_FOUND` | 분석 결과가 메모리와 저장소 어디에도 없음 |
+| `409` | `ANALYSIS_NOT_COMPLETED` | 완료되지 않았거나 실패한 분석 |
+| `503` | `DEPENDENCY_UNAVAILABLE` | 피드백 저장소에 연결할 수 없음. 재시도 가능 |
 
 ## 7. 레시피 추천 API 명세
 
@@ -1000,7 +1061,7 @@ EC2 FastAPI는 `X-Worker-API-Key`로 GPU Worker를 호출합니다. EC2의
 - 모델 개선용 이미지의 수집은 동의 방식·보관기간·철회 절차와 저장소가 승인된 뒤에만 활성화합니다.
 - 모델 추적 정보에는 자체 모델·프롬프트·사전·정책 버전만 남기고 원본 입력과 전체 모델 출력을 저장하지 않습니다.
 
-S3 원본 이미지의 보관기간과 삭제 주체는 개인정보 정책에서 별도로 확정해야 합니다. 분석 작업·OCR 중간 결과·분석 결과는 현재 프로세스 메모리에만 있으며 TTL 만료 또는 프로세스 종료 시 사라집니다. 사용자 피드백과 모델 개선용 자료는 저장소·동의·보관·삭제·철회 절차가 승인되기 전에는 영속 저장하지 않습니다.
+S3 원본 이미지의 보관기간과 삭제 주체는 개인정보 정책에서 별도로 확정해야 합니다. 분석 작업의 큐와 진행 상태는 프로세스 메모리에만 있습니다. 완료·실패한 분석 결과는 피드백 원본으로 쓰기 위해 AI PostgreSQL에 90일 보관합니다. 사용자 피드백은 동의 여부와 함께 저장하며, 동의한 수정만 학습 후보로 사용합니다. 동의 철회 시 해당 냉장고의 피드백을 학습 후보에서 제외하는 절차는 백엔드와 별도로 정합니다.
 
 ## 12. 검증 시나리오
 
