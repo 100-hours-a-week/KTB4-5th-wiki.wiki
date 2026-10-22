@@ -345,6 +345,7 @@ AI 서버는 `200`부터 `299`까지의 모든 `2xx` 응답을 콜백 전달 성
 ```json
 {
   "requestId": "req_01JEXAMPLE",
+  "refrigeratorId": 17,
   "image": {
     "objectKey": "uploads/user-scope/2026/08/31/image-001.webp",
     "sha256": "72d88f091e4062e4f02c8fcbb0fd30b27a657e3250f574d9050875caa10f3260"
@@ -358,6 +359,7 @@ AI 서버는 `200`부터 `299`까지의 모든 `2xx` 응답을 콜백 전달 성
 | 필드 | 필수 | 설명 |
 | --- | --- | --- |
 | `requestId` | Y | 중복 요청 방지를 위한 서비스 요청 ID |
+| `refrigeratorId` | N | 양의 정수. 개인 보정을 조회할 냉장고 ID. 기존 요청 호환을 위해 생략할 수 있지만, 개인 보정 기능을 사용하려면 반드시 전달 |
 | `image.objectKey` | Y | 서비스가 발급하고 소유권을 확인한 S3 객체 키. 버킷은 서버 설정으로 고정 |
 | `image.sha256` | Y | 중복 분석 캐시와 무결성 확인. 클라이언트 값은 참고값이며 서비스가 업로드 객체에서 다시 계산·검증 |
 | `inputHint` | N | `AUTO`, `RECEIPT`, `PRODUCT` 중 하나. 생략하면 `AUTO` |
@@ -367,6 +369,10 @@ AI 서버는 `200`부터 `299`까지의 모든 `2xx` 응답을 콜백 전달 성
 현재 `timezone`은 비어 있지 않은 문자열인지까지만 요청 단계에서 검사합니다. 실행 환경이 알 수 없는
 timezone이면 분석 기준일 계산에서 UTC로 폴백합니다. 따라서 백엔드는 IANA timezone 이름을
 검증해 전달해야 하며 현재 AI API가 잘못된 timezone을 HTTP `400`으로 거절한다고 가정하면 안 됩니다.
+
+분석 요청과 이후 피드백 요청에는 같은 냉장고의 `refrigeratorId`를 전달합니다. 냉장고 접근 권한은
+백엔드가 검증합니다. 분석 요청에서 이 값을 생략하면 전역 보정과 기존 카탈로그만 조회하므로,
+해당 냉장고에서 이전에 수정한 이름·카테고리는 적용되지 않습니다.
 
 #### SHA-256 생성과 검증
 
@@ -652,6 +658,17 @@ AI 예상은 단일 확정 날짜보다 기간으로 반환합니다. `ingredien
 
 사용자가 분석 결과를 확인하고 재고로 등록하면, 백엔드는 그 분석 한 건의 항목별 처리 결과를 한 번에 보냅니다. AI는 원본 분석 결과와 사용자 확정값을 비교해 기록하고, **사용자가 AI 결과를 수정한 항목의 상품명·카테고리만** 학습 후보로 사용합니다.
 
+### 백엔드 연동 순서
+
+1. 분석 생성 요청에 `refrigeratorId`를 포함하고, AI가 반환한 `analysisId`를 백엔드의 분석 ID와 연결해 보관합니다.
+2. 콜백의 `items[].itemId`를 결과 확인 화면의 각 상품과 연결합니다.
+3. 사용자가 수정·확정한 재고를 저장한 뒤, **AI가 발급한 `analysisId`**의 피드백 API에 해당 분석의 항목들을 `items` 배열로 모아 한 번 전송합니다. 5장의 이미지가 각각 다른 `analysisId`를 받았다면 분석 ID별로 따로 전송합니다.
+4. 동의한 상품명·카테고리 수정은 `PERSONAL_APPLIED`로 저장됩니다. 이후 같은 냉장고 ID로 분석을 요청하면 같은 정규화 OCR 원문에 이 보정이 적용됩니다.
+
+모든 요청은 `X-Internal-API-Key` 헤더를 사용합니다. 피드백은 `{refrigeratorId, consentForModelImprovement, items:[...]}` 형태입니다.
+`{itemId, action, confirmed, consentForModelImprovement}`를 최상위에 둔 상품별 단건 요청은
+필수 `refrigeratorId`·`items`가 없어 HTTP `400 INVALID_REQUEST`가 됩니다.
+
 ### 요청
 
 ```json
@@ -692,7 +709,7 @@ AI 예상은 단일 확정 날짜보다 기간으로 반환합니다. `ingredien
 
 | 필드 | 필수 | 설명 |
 | --- | --- | --- |
-| `refrigeratorId` | O | 피드백을 보낸 냉장고. 학습 승격 시 서로 다른 사용자 수를 세는 기준 |
+| `refrigeratorId` | O | 양의 정수. 개인 보정의 적용 범위이며 전역 승격에서 서로 다른 냉장고 수를 세는 기준. 분석 요청과 같은 냉장고 ID를 전달 |
 | `consentForModelImprovement` | O | 모델 개선 동의. `false`이면 기록만 하고 학습하지 않음 |
 | `items[]` | O | 1~100개. 같은 `itemId`를 두 번 보낼 수 없음 |
 | `items[].action` | O | `CONFIRMED`(그대로 확정), `CORRECTED`(수정해서 확정), `ADDED`(사용자가 새로 추가), `DELETED`(사용자가 삭제) |
@@ -703,6 +720,10 @@ AI 예상은 단일 확정 날짜보다 기간으로 반환합니다. `ingredien
 
 처음 기록하면 HTTP `201 Created`, 같은 분석에 다시 보내면 새로 기록하지 않고 기존 기록을 HTTP `200 OK`로 반환합니다. `RECORDED`는 저장됐다는 뜻이며 학습에 반영됐다는 뜻이 아닙니다.
 
+멱등성 단위는 상품이 아니라 **분석 한 건(`analysisId`)**입니다. 첫 전송 후 같은 분석에 다른 상품을
+추가해 보내도 기존 기록을 반환하며 추가 저장하지 않습니다. 따라서 상품별로 나누어 보내지 말고
+분석 한 건의 최종 항목 처리 결과를 모아서 보내야 합니다. 재시도할 때는 같은 본문을 전송합니다.
+
 ```json
 {
   "feedbackId": "fbk_3f2a9c1d0b7e4a6f8c2d1e0a",
@@ -710,7 +731,7 @@ AI 예상은 단일 확정 날짜보다 기간으로 반환합니다. `ingredien
   "status": "RECORDED",
   "modelImprovementConsent": true,
   "items": [
-    {"itemId": "item_001", "action": "CORRECTED", "trainingEligibility": "PENDING_REVIEW"},
+    {"itemId": "item_001", "action": "CORRECTED", "trainingEligibility": "PERSONAL_APPLIED"},
     {"itemId": "item_002", "action": "CONFIRMED", "trainingEligibility": "NOT_ELIGIBLE"},
     {"itemId": "item_003", "action": "DELETED", "trainingEligibility": "NOT_ELIGIBLE"},
     {"itemId": null, "action": "ADDED", "trainingEligibility": "NOT_ELIGIBLE"}
@@ -722,16 +743,19 @@ AI 예상은 단일 확정 날짜보다 기간으로 반환합니다. `ingredien
 | `trainingEligibility` | 의미 |
 | --- | --- |
 | `NOT_ELIGIBLE` | 학습하지 않음. 수정이 아니거나(`CONFIRMED`·`ADDED`·`DELETED`), 동의하지 않았거나, 수량·중량·소비기한만 바꾼 경우 |
-| `PENDING_REVIEW` | 학습 후보. 다른 사용자의 같은 수정이 쌓이기를 기다림 |
-| `APPLIED` | 승격 기준을 넘어 학습 지식에 반영됨 |
+| `PERSONAL_APPLIED` | 해당 냉장고의 보정에 즉시 반영됨. 전역 승격을 위한 의견으로도 집계 |
+| `PENDING_REVIEW` | 기존 데이터와의 호환을 위해 유지하는 검토 대기 상태. 현재 신규 학습 대상 수정은 `PERSONAL_APPLIED`로 기록 |
+| `APPLIED` | 여러 냉장고의 합의 기준을 넘어 전역 보정에도 반영됨 |
 | `REJECTED` | 검수자가 학습에서 제외함 |
 
 ### 학습 규칙
 
 - 학습 대상은 동의한 사용자가 `CORRECTED`로 보낸 항목 중 상품명이나 카테고리를 바꾼 항목뿐입니다. 새로 추가하거나 삭제한 상품은 AI 결과가 아닌 사용자 판단이라 학습하지 않아 지식 오염을 막습니다. 수량·중량·소비기한 수정은 파싱 규칙 평가용으로만 기록합니다.
 - 학습 키는 원본 항목의 OCR 원문(`name.evidenceText`)을 카탈로그 조회와 같은 규칙으로 정규화한 값입니다.
-- 같은 학습 키를 **서로 다른 냉장고 3곳 이상**이 같은 이름·카테고리로 고쳤고, 의견을 낸 냉장고 중 그 값의 비율이 **80% 이상**일 때만 학습 지식으로 승격합니다. 한 냉장고가 여러 번 보내도 한 표입니다. 기준은 `FEEDBACK_PROMOTION_MIN_SUPPORT`, `FEEDBACK_PROMOTION_MIN_AGREEMENT`로 조정합니다.
-- 승격된 지식은 상품 카탈로그 조회에서 별칭·표준명보다 먼저 사용됩니다. 영수증에서 이 지식으로 고른 상품은 OCR 원문 대신 사용자들이 고친 이름을 표시합니다. 기존 상품 카탈로그와 별칭은 바꾸지 않으므로 문제가 생기면 승격 지식만 비활성화합니다.
+- 학습 대상 수정은 **한 번부터 해당 냉장고의 개인 보정(`PERSONAL`)에 즉시 반영**합니다. 같은 냉장고가 이후 다른 분석에서 같은 키를 다시 수정하면 최신 값으로 갱신합니다. 다른 냉장고에는 이 개인 보정을 적용하지 않습니다.
+- 같은 학습 키를 **서로 다른 냉장고 3곳 이상**이 같은 이름·카테고리로 고쳤고, 의견을 낸 냉장고 중 그 값의 비율이 **80% 이상**이면 전역 보정(`GLOBAL`)으로도 승격합니다. 한 냉장고는 최신 의견 한 표만 집계합니다. 기준은 `FEEDBACK_PROMOTION_MIN_SUPPORT`, `FEEDBACK_PROMOTION_MIN_AGREEMENT`로 조정합니다.
+- DB 조회는 **해당 냉장고 개인 보정 → 전역 보정 → 별칭 → 표준 상품명 → 유사도 폴백** 순서입니다. 분석 요청에 `refrigeratorId`가 없으면 개인 보정을 건너뜁니다. 영수증에서 보정 지식으로 고른 상품은 OCR 원문 대신 고친 이름을 표시합니다. 기존 카탈로그와 별칭은 직접 변경하지 않습니다.
+- 이는 PostgreSQL 보정 지식을 다음 분석에 재사용하는 방식이며, Gemma 모델 가중치를 재학습하는 과정은 아닙니다. 같은 상품이라도 OCR 원문이 달라 조회 키가 달라지면 기존 보정이 적용되지 않을 수 있습니다. 수량·중량·소비기한 수정값을 다음 구매의 값으로 재사용하지 않습니다.
 - 피드백은 원본 분석 항목을 함께 보관하므로, 분석 결과 이력이 보관기간(90일)으로 삭제돼도 학습 근거가 남습니다.
 
 ### 오류
