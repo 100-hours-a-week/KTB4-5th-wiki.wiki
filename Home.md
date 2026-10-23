@@ -1,6 +1,7 @@
 # 프로젝트 이름
 
-https://github.com/user-attachments/assets/4175ef03-c1cb-4ef7-ab19-66f2c21e2358
+https://github.com/user-attachments/assets/27be7f5d-1331-44c4-82d7-090f45dc4373
+
 
 
 ### 프로젝트 기간: 2026.08.24 ~ 2026.11.17 <br>
