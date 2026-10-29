@@ -867,7 +867,7 @@ quantityScope=FOOD_INGREDIENTS다. quantityStatus와 QUANTITY_VERIFIED는 검토
 
 preferenceMatch는 AI 판단 MATCHED, 평가했지만 적합 근거가 없는 NOT_MATCHED, 미평가/실패 UNKNOWN, 무취향 NOT_REQUESTED다. 알레르기 안전 판정이 아니다. 알맞은 결과가 없어도 임의 요리를 생성하지 않으며 기존 후보와 경고를 반환할 수 있다.
 
-MATCHED에는 preferenceEvidence로 대표 원문 인용을 함께 제공한다. preferenceAssessments는 요청 태그 순서대로 tag/status/evidence를 반환한다. 태그별 MATCHED는 모델 주장과 원문 검증을 통과한 경우이며, NOT_MATCHED는 평가했으나 유효한 적합 근거 없음, UNKNOWN은 미평가/실패/근거 거부다. 취향이 없으면 빈 배열이다. 요약 preferenceMatch=MATCHED는 태그 하나 이상 충족을 뜻하며 모든 태그 충족은 아니다. GET과 레시피 콜백 result에 동일하게 포함한다. 같은 임박 활용 그룹에서 취향 일치와 충족 태그 수를 적합성/구매 부담보다 먼저 비교한다. 부족 재료와 분량 미확정은 그대로 표시한다. FastAPI 정책 recipe-rerank-v15와 Worker 계약 recipe-grounded-v6를 함께 배포하며 SQL 변경은 없다. 인용이 원문에 없거나 알려진 취향 조건과 모순되면 UNKNOWN으로 처리한다. AI_INPUT_WINDOW_REDUCED는 입력 크기로 AI 평가 범위만 줄였다는 뜻이며 최종 원문/후보를 삭제했다는 뜻은 아니다. trace.aiInputBytes/aiCandidateCount/timingsMs로 마지막 AI 입력과 추천 생성 단계 시간을 확인한다. 큐 대기/콜백 시간은 job의 시각과 로그로 별도 확인한다.
+MATCHED에는 preferenceEvidence로 대표 원문 인용을 함께 제공한다. preferenceAssessments는 요청 태그 순서대로 tag/status/evidence를 반환한다. 태그별 MATCHED는 모델 주장과 원문 검증을 통과한 경우이며, NOT_MATCHED는 평가했으나 유효한 적합 근거 없음, UNKNOWN은 미평가/실패/근거 거부다. 취향이 없으면 빈 배열이다. 요약 preferenceMatch=MATCHED는 태그 하나 이상 충족을 뜻하며 모든 태그 충족은 아니다. GET과 레시피 콜백 result에 동일하게 포함한다. 같은 임박 활용 그룹에서 취향 일치와 충족 태그 수를 적합성/구매 부담보다 먼저 비교한다. 부족 재료와 분량 미확정은 그대로 표시한다. FastAPI 정책 recipe-rerank-v17와 Worker 계약 recipe-grounded-v7를 함께 배포하며 SQL 변경은 없다. 인용이 원문에 없거나 알려진 취향 조건과 모순되면 UNKNOWN으로 처리한다. AI_INPUT_WINDOW_REDUCED는 입력 크기로 AI 평가 범위만 줄였다는 뜻이며 최종 원문/후보를 삭제했다는 뜻은 아니다. trace.aiInputBytes/aiCandidateCount/timingsMs로 마지막 AI 입력과 추천 생성 단계 시간을 확인한다. 큐 대기/콜백 시간은 job의 시각과 로그로 별도 확인한다.
 
 웹 검색 본문의 규칙 파싱이 실패하면 기존 Worker Gemma의 EXTRACT 단계로 최대 2건을 구조화합니다. 모델이 인용한 재료/분량과 조리문이 원문에 있는지, 순서와 명시된 번호 단계 누락을 검증합니다. 대량 양념이나 배수 조리가 섞인 자료는 MIXED_BATCH로 제외합니다. trace.webDiscoveredCount, webExtractionCalls, webParseFailureCounts와 timingsMs.webExtractionMs로 검색/추출을 구분합니다. aiCalls는 RANK/EXTRACT 시도의 합계이고 recommendationEngine=AI는 최종 RANK 성공 또는 검증된 취향 판정 전체 재사용을 뜻합니다. 전체 재사용이면 aiCalls=0일 수 있으며 preferenceDecisionCacheHits로 구분합니다. SQL 변경은 없으며 FastAPI/Worker를 함께 배포합니다.
 
@@ -1212,7 +1212,7 @@ QUEUED/PROCESSING 상태에서는 result/error/completedAt이 null입니다. FAI
 | `recommendationEngine` | string | `"RULE_FALLBACK"` |
 | `mealPlan` | MealPlan | `{"focusIngredientIds": [], "ideas": []}` |
 | `warnings` | array[string] | `[]` |
-| `trace` | RecommendationTrace | `{"policyVersion": "recipe-rerank-v15", "model": null, "promptVersion": null, "aiCalls": 0, "preferenceDecisionCacheHits": 0, "searchCount": 0, "candidateCount": 0, "externalSearchCount": 0, "webSearchCount": 0, "webDiscoveredCount": 0, "webExtractionCalls": 0, "webSearchCacheHits": 0, "webExtractionCacheHits": 0, "webParseFailureCounts": {}, "aiCandidateCount": 0, "aiInputBytes": 0, "timingsMs": {}}` |
+| `trace` | RecommendationTrace | `{"policyVersion": "recipe-rerank-v17", "model": null, "promptVersion": null, "aiCalls": 0, "preferenceDecisionCacheHits": 0, "searchCount": 0, "candidateCount": 0, "externalSearchCount": 0, "webSearchCount": 0, "webDiscoveredCount": 0, "webExtractionCalls": 0, "webSearchCacheHits": 0, "webExtractionCacheHits": 0, "webParseFailureCounts": {}, "aiCandidateCount": 0, "aiInputBytes": 0, "timingsMs": {}}` |
 | `preferenceTags` | array[string] | `[]` |
 | `context` | object | `{}` |
 
@@ -1256,7 +1256,7 @@ QUEUED/PROCESSING 상태에서는 result/error/completedAt이 null입니다. FAI
 
 | 필드 | JSON 형식 | 필수/기본값 |
 | --- | --- | --- |
-| `policyVersion` | string | `"recipe-rerank-v15"` |
+| `policyVersion` | string | `"recipe-rerank-v17"` |
 | `model` | string / null | `null` |
 | `promptVersion` | string / null | `null` |
 | `aiCalls` | integer | `0` |
@@ -1274,7 +1274,7 @@ QUEUED/PROCESSING 상태에서는 result/error/completedAt이 null입니다. FAI
 | `aiInputBytes` | integer | `0` |
 | `timingsMs` | object | `{}` |
 
-preferenceAssessments 항목은 tag/status/evidence이며 상태는 MATCHED/NOT_MATCHED/UNKNOWN입니다. inventoryUsage의 숫자 0은 UNRESOLVED이면 필요량 0을 뜻하지 않습니다. recipe-rerank-v15와 recipe-grounded-v6는 서로 다른 정책/프롬프트 식별자입니다.
+preferenceAssessments 항목은 tag/status/evidence이며 상태는 MATCHED/NOT_MATCHED/UNKNOWN입니다. inventoryUsage의 숫자 0은 UNRESOLVED이면 필요량 0을 뜻하지 않습니다. recipe-rerank-v17와 recipe-grounded-v7는 서로 다른 정책/프롬프트 식별자입니다.
 
 ### 완료 콜백
 
@@ -1557,8 +1557,24 @@ S3 원본 이미지의 보관기간과 삭제 주체는 개인정보 정책에�
 | 완료 콜백 중복 | 같은 `analysisId`를 여러 번 받아도 백엔드가 한 번만 반영 |
 | 완료 콜백 전달 실패 | 제한 재시도 후 GET 누락 확인 경로 사용. 재시작 이후 전달을 보장하지 않음 |
 
-### 레시피 v15 오류 격리/취향 판정 캐시
+### 레시피 v16 오류 격리/취향 판정 캐시
 
 입력/스키마/모델 출력 오류는 해당 요청에만 격리한다. 원격 연결 장애/과부하가 연속 3회 발생하면 RANK를 30초 제한하고 복구 시험 하나만 허용한다. 빠른 일시 장애만 원래 시간 예산 안에서 최대 1회 재시도하며 429/시간초과는 즉시 재전송하지 않는다.
 
 태그별 검증 판정은 레시피 원문/revision/태그 집합/모델명/프롬프트/정책 키로 메모리에 최대 512개/10분 재사용한다. 실패/UNKNOWN/거부된 근거는 저장하지 않는다. 재고 소모량/임박 활용/최종 순위는 현재 재고로 다시 계산한다. trace.preferenceDecisionCacheHits와 PREFERENCE_DECISION_CACHE_USED로 재사용을 표시하며 모두 적중하면 recommendationEngine=AI, aiCalls=0일 수 있다. AI_CIRCUIT_OPEN과 AI_TRANSIENT_RETRY는 호출 제한/실제 재시도를 구분한다. GET과 레시피 콜백은 동일 스키마다. 프로세스 재시작/replica 간 공유는 보장하지 않으며 SQL 변경은 없다.
+
+### v16 조리법/원천 분량/구매 부담 검증
+
+- 취향 모델 입력에 tasteContext를 추가한다. 전체 원문 조리 단계에서 튀김 여부와 관련 인용을 선별하고 고추장/고춧가루/기름/쌈장 등의 원문 분량을 함께 전달한다. 관련 인용은 최대 2개/각160자, 양념 분량은 최대8개이며 일부 입력이 축약됐는지 명시한다. 공개 레시피 원문은 축약하지 않는다. 원문에 없는 인분/맛 강도/스코빌/영양은 추정하지 않는다.
+- 담백한거/담백한맛/담백한음식은 실제 튀김 조리 단계가 있으면 MATCHED 근거를 거부한다. 안매운거를 담백한거와 동일시하지 않는다. 고추장만2g 이하이고 다른 명시 G 합계 대비1% 미만이며 제목에 명시적 매운 표현이 없으면 매운 취향 근거를 보류한다. 이는 초기 선별 정책값이며 관능평가로 검증된 맛의 임계값이 아니다. 다른 고추 재료가 있거나 분량이 불명확하면 이 비율로 맛을 단정하지 않는다.
+- 같은 임박 활용/취향 일치/충족 태그 수 그룹에서 부족 재료5종 초과 후보를 뒤에 비교한다. 그 안에서 분량 확정, 원문 인분 확인 여부를 우대한다. 후보 자체를 삭제하거나 취향 비일치 후보를 무조건 앞으로 보내지 않는다. confirmationReasons에 큰 구매 부담/소량 매운 근거/튀김 확인 사유를 남긴다.
+- food-safety-v4 파서는 원문에 하나의 인분이 명시된 경우만 baseServings에 보존하고 revision에 포함한다. 명시값이 없는 기존 원천을 기본1인분으로 바꾸지 않는다. 기존 DB snapshot은 자동 갱신되지 않으며 검증 후 재파싱/재반입이 필요하다. 이번 점검의 Dev329건 중 명시 인분이 저장된 원천은 한식 정밀레시피3건이며 식품안전나라 원문325건에서 명시 인분은 찾지 못했다. 이 수치는 점검 시점 데이터이지 고정 서비스 제한이 아니다.
+- 실제 Dev 정량 대조 시험에서 원문4인분 김치볶음밥을 요청2인분으로 환산해 흰밥460g을 계산했다. 오늘 임박 재고10g을 먼저, 다음 재고450g을 사용하도록 반환했다. 이것은 기존 정량 경로의 시험이며 v16 모델 품질/지연 개선의 증거는 아니다.
+- 새 원문 검증/정렬의 비교는 저장한 v15 응답을 재생한 회귀 시험으로 구분한다. 실제 v16 Gemma 결과는 FastAPI/Worker 함께 배포 후 확인한다. 정책/프롬프트 변경으로 이전 취향 판정 캐시를 재사용하지 않는다. SQL 변경은 없고 API 요청/응답 키는 유지한다.
+
+
+### v17 임박 활용 / 취향 / 구매 부담
+
+임박 재료 사용 / 미사용 그룹을 유지합니다. 임박 재료를 사용하는 그룹 안에서는 취향 MATCHED → UNKNOWN → NOT_MATCHED 순서로 비교하고 일치 태그 수, 활용 임박 주재료 수 / 전체 임박 재료 수가 많은 후보를 우선합니다. 그 다음 양념 / 물을 제외한 부족 식재료 5종 이내를 우대하며 5종 초과도 삭제하지 않습니다. 활용 개수는 실제 소모 비율을 뜻하지 않습니다.
+
+추가 구매 예산 목표는 레시피 1개당 총 20,000원입니다. 현재 가격 / 포장 단위 데이터가 없어 예산 충족 여부를 검증하지 않으며, 5종은 임시 구매 부담 지표입니다. 가격을 임의 생성하거나 5종이면 2만원 이하라고 보장하지 않습니다. 공개 요청 / 응답 필드 추가나 SQL 변경 없이 FastAPI 정책만 변경하며 Worker recipe-grounded-v7은 유지합니다.
