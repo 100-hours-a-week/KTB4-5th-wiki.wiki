@@ -107,9 +107,9 @@ FastAPI는 QueueHandler/QueueListener로 파일 기록을 분리하고 UTC 날�
 
 ## 7. 취향 판정 캐시와 오류 격리 관측
 
-정책은 recipe-rerank-v17 / recipe-grounded-v7입니다. RANK는 입력/스키마/모델 출력 오류를 해당 요청에 격리하고, 연결 장애/과부하 최종 실패가 연속 3회이면 30초 호출을 제한합니다. 이후 복구 시험 하나만 허용합니다. 빠른 일시 장애는 같은 시간 상한 안에서 최대 1회 재시도하며 429/시간초과는 즉시 재전송하지 않습니다. EXTRACT는 별도 외부 보충 예산을 사용합니다.
+정책은 recipe-rerank-v18 / recipe-grounded-v8입니다. RANK는 입력/스키마/모델 출력 오류를 해당 요청에 격리하고, 연결 장애/과부하 최종 실패가 연속 3회이면 30초 호출을 제한합니다. 이후 복구 시험 하나만 허용합니다. 빠른 일시 장애는 같은 시간 상한 안에서 최대 1회 재시도하며 429/시간초과는 즉시 재전송하지 않습니다. EXTRACT는 별도 외부 보충 예산을 사용합니다.
 
-취향 판정 메모리 캐시는 최대 512개/600초이며 원문/revision/태그 집합/모델명/프롬프트/정책으로 구분합니다. 실패/UNKNOWN/거부된 근거는 저장하지 않습니다. 모두 적중하면 recommendationEngine=AI여도 aiCalls=0일 수 있습니다. trace.preferenceDecisionCacheHits는 레시피 판정 재사용 수이며 전체 응답 캐시가 적중한 trace는 원본 생성 시점 값입니다. 현재 재고 소모량/최종 순위는 다시 계산합니다. 재시작/replica 간 공유는 보장하지 않습니다.
+취향 판정 메모리 캐시는 최대 512개/600초이며 원문/revision/태그 집합/모델명/프롬프트/정책으로 구분합니다. 실패/UNKNOWN/거부된 근거는 저장하지 않습니다. 모두 적중하면 recommendationEngine=AI여도 aiCalls=0일 수 있습니다. trace.preferenceDecisionCacheHits는 레시피 판정 재사용 수이며 trace.recommendationCacheHit는 완료 추천 재사용 또는 동시 계산 공유입니다. 재사용 요청은 aiCalls / 검색 수 / 입력 크기 등의 작업 카운터가 0이며 timingsMs는 현재 요청의 recommendationMs입니다. recommendationId / generatedAt / 후보 진단은 원본 스냅샷입니다. RECOMMENDATION_SNAPSHOT_REUSED 경고로 구분합니다. trace.candidateCoverage는 임박 주재료별 eligible / shortlisted / evaluated / recommended 수이며 정확도나 전체 DB의 취향 적합 후보 수가 아닙니다. 현재 재고 소모량/최종 순위는 다시 계산합니다. 재시작/replica 간 공유는 보장하지 않습니다.
 
 | 항목 | 확인 경로 |
 | --- | --- |
@@ -126,3 +126,21 @@ FastAPI는 QueueHandler/QueueListener로 파일 기록을 분리하고 UTC 날�
 운영 시험에서는 접수/완료/콜백 수와 ID를 비교하고, 큐 대기/분석 처리/GPU 단계 시간을 분리합니다. Histogram 원본이 수집되면 Prometheus에서 분포를 계산할 수 있으나 CloudWatch에 Summary의 sum/count만 들어갔다면 평균만 확인할 수 있으며 그 값만으로 P95를 복원할 수 없습니다.
 
 모델 실패율과 상품 정확도는 다른 지표입니다. 모델/원문 비교에 정답 라벨을 사용하고, 레시피는 취향 충족/임박 활용/구매 부담/분량 확정 여부를 따로 평가합니다. API 성공이나 캐시 적중만으로 추천 정확도가 높아졌다고 판단하지 않습니다. 외부 수집기 배치/알람 규칙/호스트 자원 수집 여부는 클라우드 배포 설정에서 확인합니다.
+
+## 레시피 추천 처리 경계와 확정 정책
+
+취향이 있으면 MATCHED → UNKNOWN → NOT_MATCHED 순으로 비교하고 같은 상태에서 임박 활용을 우선합니다. 취향 일치 + 임박 활용이 최우선이며 취향 일치 비임박 후보도 취향 불일치 임박 후보보다 앞섭니다. 서로 다른 원문 근거 수, 새로운 임박 주재료 / 전체 임박 재료 활용, 부족 식재료 5종 이내와 분량 확인 상태를 뒤이어 비교합니다. 최종 순위는 FastAPI의 단일 선정 단계에서 결정하고 Gemma는 취향 원문 근거를 평가합니다.
+
+원천 자체가 없는 임박 주재료는 먼저 보충할 수 있습니다. 취향 부족 보충은 해당 재료의 적합 DB 후보를 모두 정상 평가했는데도 MATCHED가 없을 때 실행합니다. 평가 창 밖 UNKNOWN을 후보 부재로 단정하지 않습니다. 후보가 적은 임박 재료의 대표성을 먼저 확보하고 잔여 슬롯으로 작은 후보군의 평가를 완성합니다.
+
+외부 보충은 한 추천에서 최대 한 번, RECIPE_SUPPLY_TIMEOUT_SECONDS 기본 8초 / 범위 1~20초이며 공식 원천 / Tavily / 추출이 공유합니다. 공식 원천 대기는 최대 3초이고 전체 AI 기본 45초 예산의 잔여시간도 넘지 않습니다. RANK는 최대 두 단계, 각 단계 기본 20초와 전체 잔여시간 중 작은 값으로 제한합니다. 보충 시간 초과는 RECIPE_SUPPLY_BUDGET_EXHAUSTED로 구분하고 검증된 추천을 적게 반환합니다. 전체 큐 / DB / 콜백 SLA를 뜻하지 않습니다.
+
+취향이 있으면 requestId를 제외한 재고 스냅샷 / 사용자 / 냉장고 / 태그 집합 / 인분 / 제외 조건 / 최근 추천 / 정책 / 모델 / 공급자 설정 / 한국 날짜와 시간대를 기준으로 기본 300초 같은 추천을 재사용합니다. 무취향은 요청 seed를 구분해 동등 후보를 다양화합니다. 멱등 접수의 requestId 검증은 유지합니다. 캐시는 프로세스 메모리이며 재시작 / replica 공유는 보장하지 않습니다.
+
+trace.recommendationCacheHit는 완료 추천 재사용 또는 동시 계산 공유입니다. 재사용 요청은 aiCalls / 검색 수 / 입력 크기 등의 작업 카운터가 0이며 timingsMs는 현재 요청의 recommendationMs입니다. recommendationId / generatedAt / 후보 진단은 원본 스냅샷입니다. RECOMMENDATION_SNAPSHOT_REUSED 경고로 구분합니다. trace.candidateCoverage는 임박 주재료별 eligible / shortlisted / evaluated / recommended 수이며 정확도나 전체 DB의 취향 적합 후보 수가 아닙니다.
+
+부족 식재료가 있으면 SHOPPING_COST_UNVERIFIED와 2만원 충족 미확인 사유를 표시합니다. 5종은 비용 환산값이 아니며 실제 가격을 생성하지 않습니다. source_processing은 원문 지문별 성공 / 실패 유예와 동시 추출 공유, replenishment는 공급 예산과 저장 승인, result_cache는 추천 스냅샷, selection은 최종 선정을 담당합니다. 독립 수집 작업 / 영속 취향 프로필은 포함하지 않습니다. 새 SQL 없이 FastAPI와 Worker recipe-grounded-v8을 함께 배포합니다.
+
+### 레시피 사용자 / 냉장고 범위
+
+레시피 요청은 필수 양의 정수 userId와 refrigeratorId를 함께 전달합니다. 백엔드가 로그인 사용자와 냉장고 접근 권한을 검증합니다. GET / 레시피 콜백과 기존 JSONB 작업 snapshot에 두 ID를 유지하고 추천 결과 캐시는 두 ID로 분리합니다. 도입 전 이력의 userId만 null이며 신규 요청의 생략 / null은 허용하지 않습니다. 기존 022 테이블 이후 추가 SQL은 없고 Worker 계약 / 영수증 개인 보정 범위는 유지합니다. 상세 요청 / 응답은 AI 1단계 7절을 따릅니다.

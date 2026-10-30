@@ -394,7 +394,7 @@ Apple Vision 문자 인식은 20장 모두에서 글자를 추출했고 처리�
 | 냉장고 ID 또는 catalog + 정규화 상품명 | 개인 보정/카탈로그 조회 | 기본 TTL 60초, 개인 보정 갱신 시 해당 키 제거 |
 | 상품명/검토 별칭 | 표준 식재료와 카테고리 매핑 | 사전/정책 변경 또는 카탈로그 캐시 갱신 |
 | 정규화 식재료명 + 보관방식 + fresh 여부 | 보관기간 규칙 조회 | 프로세스 내 캐시, 자동 TTL 없음. 규칙 갱신 시 재시작/무효화 필요 |
-| 요청/냉장고 ID + inventoryFingerprint + 정규화 제외 목록/태그/조건/버전/날짜 | 레시피 추천 결과 | 기본 300초, 요청 ID/재고/취향/조건 변경 |
+| 취향은 냉장고 ID + inventoryFingerprint + 정규화 제외 목록/태그/조건/버전/날짜 | 레시피 추천 결과 | 기본 300초, 재고/취향/조건 변경, 무취향은 요청 seed 변경 |
 
 사용자 수정값은 공용 캐시에 덮어쓰지 않고 사용자 확정 데이터로 별도 저장합니다.
 
@@ -822,3 +822,21 @@ CPU 단독 대비 Worker 처리시간은 대부분 10초 안으로 들어왔지�
 - [AWS EC2 중지 상태와 EBS 비용 안내](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-lifecycle.html)
 - [서울 열린데이터광장 상품 표지 이미지 데이터셋](https://data.seoul.go.kr/dataList/OA-22800/L/1/datasetView.do)
 - [AI Hub 한국 이미지(음식) 데이터](https://www.aihub.or.kr/aihubdata/data/view.do?aihubDataSe=realm&dataSetSn=79)
+
+## 레시피 추천 처리 경계와 확정 정책
+
+취향이 있으면 MATCHED → UNKNOWN → NOT_MATCHED 순으로 비교하고 같은 상태에서 임박 활용을 우선합니다. 취향 일치 + 임박 활용이 최우선이며 취향 일치 비임박 후보도 취향 불일치 임박 후보보다 앞섭니다. 서로 다른 원문 근거 수, 새로운 임박 주재료 / 전체 임박 재료 활용, 부족 식재료 5종 이내와 분량 확인 상태를 뒤이어 비교합니다. 최종 순위는 FastAPI의 단일 선정 단계에서 결정하고 Gemma는 취향 원문 근거를 평가합니다.
+
+원천 자체가 없는 임박 주재료는 먼저 보충할 수 있습니다. 취향 부족 보충은 해당 재료의 적합 DB 후보를 모두 정상 평가했는데도 MATCHED가 없을 때 실행합니다. 평가 창 밖 UNKNOWN을 후보 부재로 단정하지 않습니다. 후보가 적은 임박 재료의 대표성을 먼저 확보하고 잔여 슬롯으로 작은 후보군의 평가를 완성합니다.
+
+외부 보충은 한 추천에서 최대 한 번, RECIPE_SUPPLY_TIMEOUT_SECONDS 기본 8초 / 범위 1~20초이며 공식 원천 / Tavily / 추출이 공유합니다. 공식 원천 대기는 최대 3초이고 전체 AI 기본 45초 예산의 잔여시간도 넘지 않습니다. RANK는 최대 두 단계, 각 단계 기본 20초와 전체 잔여시간 중 작은 값으로 제한합니다. 보충 시간 초과는 RECIPE_SUPPLY_BUDGET_EXHAUSTED로 구분하고 검증된 추천을 적게 반환합니다. 전체 큐 / DB / 콜백 SLA를 뜻하지 않습니다.
+
+취향이 있으면 requestId를 제외한 재고 스냅샷 / 사용자 / 냉장고 / 태그 집합 / 인분 / 제외 조건 / 최근 추천 / 정책 / 모델 / 공급자 설정 / 한국 날짜와 시간대를 기준으로 기본 300초 같은 추천을 재사용합니다. 무취향은 요청 seed를 구분해 동등 후보를 다양화합니다. 멱등 접수의 requestId 검증은 유지합니다. 캐시는 프로세스 메모리이며 재시작 / replica 공유는 보장하지 않습니다.
+
+trace.recommendationCacheHit는 완료 추천 재사용 또는 동시 계산 공유입니다. 재사용 요청은 aiCalls / 검색 수 / 입력 크기 등의 작업 카운터가 0이며 timingsMs는 현재 요청의 recommendationMs입니다. recommendationId / generatedAt / 후보 진단은 원본 스냅샷입니다. RECOMMENDATION_SNAPSHOT_REUSED 경고로 구분합니다. trace.candidateCoverage는 임박 주재료별 eligible / shortlisted / evaluated / recommended 수이며 정확도나 전체 DB의 취향 적합 후보 수가 아닙니다.
+
+부족 식재료가 있으면 SHOPPING_COST_UNVERIFIED와 2만원 충족 미확인 사유를 표시합니다. 5종은 비용 환산값이 아니며 실제 가격을 생성하지 않습니다. source_processing은 원문 지문별 성공 / 실패 유예와 동시 추출 공유, replenishment는 공급 예산과 저장 승인, result_cache는 추천 스냅샷, selection은 최종 선정을 담당합니다. 독립 수집 작업 / 영속 취향 프로필은 포함하지 않습니다. 새 SQL 없이 FastAPI와 Worker recipe-grounded-v8을 함께 배포합니다.
+
+### 레시피 사용자 / 냉장고 범위
+
+레시피 요청은 필수 양의 정수 userId와 refrigeratorId를 함께 전달합니다. 백엔드가 로그인 사용자와 냉장고 접근 권한을 검증합니다. GET / 레시피 콜백과 기존 JSONB 작업 snapshot에 두 ID를 유지하고 추천 결과 캐시는 두 ID로 분리합니다. 도입 전 이력의 userId만 null이며 신규 요청의 생략 / null은 허용하지 않습니다. 기존 022 테이블 이후 추가 SQL은 없고 Worker 계약 / 영수증 개인 보정 범위는 유지합니다. 상세 요청 / 응답은 AI 1단계 7절을 따릅니다.
