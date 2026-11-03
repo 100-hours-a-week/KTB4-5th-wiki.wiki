@@ -823,7 +823,7 @@ AI 예상은 단일 확정 날짜보다 기간으로 반환합니다. `ingredien
 | excludedIngredientNames | [] | 별도 제외 재료 없음. 알레르기가 없다는 뜻은 아님 |
 | limit | 10 | 최대 추천 수. 적합 후보가 적으면 그 미만 |
 | preferenceTags | [] | 무취향 요청 |
-| targetServings | 2 | 요청 인분. 원문 인분/분량이 있어야 소모량 계산 가능 |
+| targetServings | 2 | 요청 인분. 원문 분량이 있어야 소모량 계산 가능(기준 인분 미표기는 1인분으로 가정) |
 | strategies | [USE_EXPIRING, MINIMIZE_SHOPPING, SIMPLE_COOKING] | 아래 전략 3종을 고려 |
 | pantryIngredientNames | [] | 추가 보유 확인 양념 목록을 전달하지 않음 |
 | recentRecipeIds | [] | 최근 추천 이력에 따른 재노출 조정 없음 |
@@ -869,7 +869,7 @@ quantityScope=FOOD_INGREDIENTS다. quantityStatus와 QUANTITY_VERIFIED는 검토
 
 preferenceMatch는 AI 판단 MATCHED, 평가했지만 적합 근거가 없는 NOT_MATCHED, 미평가/실패 UNKNOWN, 무취향 NOT_REQUESTED다. 알레르기 안전 판정이 아니다. 알맞은 결과가 없어도 임의 요리를 생성하지 않으며 기존 후보와 경고를 반환할 수 있다.
 
-MATCHED에는 preferenceEvidence로 대표 원문 인용을 함께 제공한다. preferenceAssessments는 요청 태그 순서대로 tag/status/evidence를 반환한다. 태그별 MATCHED는 모델 주장과 원문 검증을 통과한 경우이며, NOT_MATCHED는 평가했으나 유효한 적합 근거 없음, UNKNOWN은 미평가/실패/근거 거부다. 취향이 없으면 빈 배열이다. 요약 preferenceMatch=MATCHED는 태그 하나 이상 충족을 뜻하며 모든 태그 충족은 아니다. GET과 레시피 콜백 result에 동일하게 포함한다. 취향이 있으면 MATCHED → UNKNOWN → NOT_MATCHED 순으로 비교하고 같은 상태에서 임박 활용을 우선합니다. 취향 일치 + 임박 활용이 최우선이며 취향 일치 비임박 후보도 취향 불일치 임박 후보보다 앞섭니다. 서로 다른 원문 근거 수, 새로운 임박 주재료 / 전체 임박 재료 활용, 부족 식재료 5종 이내와 분량 확인 상태를 뒤이어 비교합니다. 최종 순위는 FastAPI의 단일 선정 단계에서 결정하고 Gemma는 취향 원문 근거를 평가합니다. 부족 재료와 분량 미확정은 그대로 표시한다. FastAPI 정책 recipe-rerank-v18와 Worker 계약 recipe-grounded-v8를 함께 배포하며 SQL 변경은 없다. 인용이 원문에 없거나 알려진 취향 조건과 모순되면 UNKNOWN으로 처리한다. AI_INPUT_WINDOW_REDUCED는 입력 크기로 AI 평가 범위만 줄였다는 뜻이며 최종 원문/후보를 삭제했다는 뜻은 아니다. trace.aiInputBytes/aiCandidateCount/timingsMs로 마지막 AI 입력과 추천 생성 단계 시간을 확인한다. 큐 대기/콜백 시간은 job의 시각과 로그로 별도 확인한다.
+MATCHED에는 preferenceEvidence로 대표 원문 인용을 함께 제공한다. preferenceAssessments는 요청 태그 순서대로 tag/status/evidence를 반환한다. 태그별 MATCHED는 모델 주장과 원문 검증을 통과한 경우이며, NOT_MATCHED는 평가했으나 유효한 적합 근거 없음, UNKNOWN은 미평가/실패/근거 거부다. 취향이 없으면 빈 배열이다. 요약 preferenceMatch=MATCHED는 태그 하나 이상 충족을 뜻하며 모든 태그 충족은 아니다. GET과 레시피 콜백 result에 동일하게 포함한다. 취향이 있으면 검증된 MATCHED만 recommendations에 포함합니다. UNKNOWN은 최대 3개의 confirmationCandidates에서 취향 미확인 사유와 함께 별도 반환하고 NOT_MATCHED는 두 배열에서 제외합니다. 일치 수가 적으면 10개를 채우지 않으며 0개도 정상 결과입니다. 취향이 없으면 기존 임박 활용 추천을 유지합니다. 같은 상태에서 임박 활용을 우선합니다. 취향 일치 + 임박 활용이 최우선이며 취향 일치 비임박 후보도 취향 불일치 임박 후보보다 앞섭니다. 서로 다른 원문 근거 수, 새로운 임박 주재료 / 전체 임박 재료 활용, 부족 식재료 5종 이내와 분량 확인 상태를 뒤이어 비교합니다. 최종 순위는 FastAPI의 단일 선정 단계에서 결정하고 Gemma는 취향 원문 근거를 평가합니다. 부족 재료와 분량 미확정은 그대로 표시한다. FastAPI 정책 recipe-rerank-v20와 Worker 계약 recipe-grounded-v10를 함께 배포하며 기존 작업 테이블은 유지하며 원천 맛 평가 저장소에는 별도로 023 SQL이 필요하다. 인용이 원문에 없거나 알려진 취향 조건과 모순되면 UNKNOWN으로 처리한다. AI_INPUT_WINDOW_REDUCED는 입력 크기로 AI 평가 범위만 줄였다는 뜻이며 최종 원문/후보를 삭제했다는 뜻은 아니다. trace.aiInputBytes/aiCandidateCount/timingsMs로 마지막 AI 입력과 추천 생성 단계 시간을 확인한다. 큐 대기/콜백 시간은 job의 시각과 로그로 별도 확인한다.
 
 웹 검색 본문의 규칙 파싱이 실패하면 기존 Worker Gemma의 EXTRACT 단계로 최대 2건을 구조화합니다. 모델이 인용한 재료/분량과 조리문이 원문에 있는지, 순서와 명시된 번호 단계 누락을 검증합니다. 대량 양념이나 배수 조리가 섞인 자료는 MIXED_BATCH로 제외합니다. trace.webDiscoveredCount, webExtractionCalls, webParseFailureCounts와 timingsMs.webExtractionMs로 검색/추출을 구분합니다. aiCalls는 RANK/EXTRACT 시도의 합계이고 recommendationEngine=AI는 최종 RANK 성공 또는 검증된 취향 판정 전체 재사용을 뜻합니다. 전체 재사용이면 aiCalls=0일 수 있으며 preferenceDecisionCacheHits로 구분합니다. SQL 변경은 없으며 FastAPI/Worker를 함께 배포합니다.
 
@@ -882,7 +882,7 @@ MATCHED에는 preferenceEvidence로 대표 원문 인용을 함께 제공한다.
 ]
 ```
 
-이것은 실제 추천 요리/원문 분량을 제시한 예시가 아니라 ID별 배분 형식 예시다. 원문 분량이 있어야만 계산한다. CALCULATED는 해당 배분량 계산 가능, UNRESOLVED는 분량/인분/단위 미확정, UNUSED는 계산된 사용량이 없다는 뜻이다. UNRESOLVED의 usedAmount=0을 실제로 필요 없다는 뜻으로 해석하지 않는다. 단위 환산이 불가능하면 임의로 개수/G를 바꾸지 않는다.
+이것은 실제 추천 요리/원문 분량을 제시한 예시가 아니라 ID별 배분 형식 예시다. 원문 분량이 있어야만 계산한다. CALCULATED는 해당 배분량 계산 가능, UNRESOLVED는 분량/단위 미확정, UNUSED는 계산된 사용량이 없다는 뜻이다. UNRESOLVED의 usedAmount=0을 실제로 필요 없다는 뜻으로 해석하지 않는다. 단위 환산이 불가능하면 임의로 개수/G를 바꾸지 않는다.
 
 사용자는 하나의 레시피를 선택한다. 10개의 사용량을 합산해 차감하면 안 된다. 백엔드는 선택 시 재고 fingerprint와 최신 수량을 확인하고 원자적으로 차감한다. AI 서버는 가상 배분만 반환한다.
 
@@ -891,20 +891,42 @@ MATCHED에는 preferenceEvidence로 대표 원문 인용을 함께 제공한다.
 | 실제 JSON 필드 | 의미 | 개수/주의사항 |
 | --- | --- | --- |
 | result.recommendations | 일반 추천 레시피 | 최대 limit, 상한 10개. 부족 재료가 있어도 포함 가능 |
-| result.confirmationCandidates | 보유 식재료와 정확 매칭은 없지만 관련 계열의 주재료 재고가 있어 종류/부위/가공 상태 확인이 필요한 별도 후보 | 최대 3개. 10위 밖의 차순위 후보를 담는 배열이 아님 |
+| result.confirmationCandidates | 재료 종류/부위/가공 상태 또는 요청 취향 일치 여부가 미확인인 별도 후보. confirmationReasons로 사유 구분 | 최대 3개. 10위 밖의 차순위 후보를 담는 배열이 아님 |
 | result.uncoveredExpiringIngredients | 최종 recommendations에서 주재료로 활용되지 않은 임박 식재료 이름 | 문자열 배열. 재고 ID 배열이 아님 |
 
-예를 들어 보유 재고의 소고기와 원문이 요구하는 쇠고기안심을 같은 재료/분량이라고 확정하지 않습니다. 정확 식품 매칭이 전혀 없고 이런 관련 계열 주재료만 있으면 confirmationCandidates로 분리하고 확인 사유를 제공합니다. 정확히 보유한 다른 식품이 있는 후보는 부족 주재료가 있어도 recommendations에 들어갈 수 있습니다. 단순 양념/물 보유만으로 정확 식품 매칭으로 보지 않습니다.
+예를 들어 보유 재고의 소고기와 원문이 요구하는 쇠고기안심을 같은 재료/분량이라고 확정하지 않습니다. 정확 식품 매칭이 전혀 없고 이런 관련 계열 주재료만 있으면 confirmationCandidates로 분리하고 확인 사유를 제공합니다. 정확히 보유한 다른 식품이 있는 후보는 부족 주재료가 있어도 recommendations에 들어갈 수 있습니다. 다만 취향 태그가 있으면 검증된 MATCHED 조건을 함께 충족해야 합니다. 단순 양념/물 보유만으로 정확 식품 매칭으로 보지 않습니다.
 
 확인 후보의 feasibility는 NEEDS_CHECK이며 자동 대체/사용량 차감 대상으로 삼지 않습니다. 확인 후보만 있고 일반 추천이 없으면 recommendationEngine=EMPTY일 수 있습니다. 후보 자체가 없으면 두 배열 모두 []입니다.
 
 문서의 한글은 설명/화면 표시 문구입니다. 실제 JSON 키는 아래 예시와 필드 표의 영문 camelCase를 그대로 사용합니다. 최종 미활용 임박 재료 등의 한글 설명을 JSON 키로 보내지 않습니다. name/reason/confirmationReasons 등 문자열 값에는 한글이 들어갈 수 있습니다.
 
+### 기준 인분 미표기와 필요량 계산
+
+원문에 기준 인분이 없으면 필요량 계산에 한해 1인분으로 가정한다. 원문 표기를 바꾸는 것은 아니므로 `baseServings`는 `null`로 유지한다.
+
+```text
+requiredAmount = amountValue × targetServings ÷ (baseServings 또는 1)
+```
+
+| 원문 | targetServings | requiredAmount |
+|---|---|---|
+| 당근 60g, 4인분 | 2 | 30 |
+| 당근 20g, 인분 미표기 | 2 | 40 |
+| 당근 약간 (`amountValue` 없음) | 2 | `null`, `UNKNOWN_AMOUNT` |
+
+백엔드는 필요량을 직접 곱해 만들지 말고 `ingredientRequirements[].requiredAmount`를 사용한다. `amountValue × targetServings`만 사용하면 기준 인분이 있는 레시피의 필요량이 틀어진다. `requiredAmount`가 `null`이면 원문 분량이 없는 재료이므로 확인 필요로 처리한다. 재고와 단위가 다르면 값은 계산되지만 `UNIT_MISMATCH`로 반환하며 개수와 G를 임의로 환산하지 않는다.
+
+1인분 가정을 적용한 결과에는 `warnings`의 `SOURCE_SERVINGS_UNAVAILABLE`(원문 인분 없음)과 `SOURCE_SERVINGS_ASSUMED_ONE`(1인분으로 가정해 계산)이 함께 포함되고, `confirmationReasons`에도 같은 내용이 포함된다.
+
+### 한식 정밀레시피 표시 필드
+
+`sourceAttribution`(string / null)은 출처와 공공누리 표시, `cookingNotes`(string 배열, 기본 `[]`)는 인덕션 불 세기 용어 같은 공통 안내다. 두 값은 `steps`에서 분리되어 전달되므로 백엔드는 조리 단계와 별도로 저장하고 표시한다. 다른 원천은 `null`과 `[]`일 수 있다.
+
 ### 결과 조회 JSON 예시
 
 전체 형태가 확인되도록 완료 예시를 제공합니다. 아래는 실제 Dev 무취향 시험 응답에서 recommendations의 1개와 빈 확인 후보 배열만 발췌한 형식 예시입니다. trace/원천/필드 값은 해당 시험의 값이며 새로운 호출의 고정 결과가 아닙니다.
 
-이 예시의 요청 재고는 순두부 400g / 애호박 200g / 대파 100g / 계란 200g / 팽이버섯 150g입니다. inventoryUsage는 레시피 재료 목록이 아니라 요청 당시 유효 재고 전체의 사용 계획이므로, 이 요리에 없는 애호박 / 대파 / 계란 / 팽이버섯도 allocationStatus=UNUSED로 포함됩니다. 순두부는 레시피에 매칭되지만 baseServings=null로 요청 인분의 필요량을 계산하지 못해 UNRESOLVED입니다. usedAmount=0은 실제로 필요하지 않다는 뜻이 아닙니다. ingredientId는 냉장고 재고 ID, ingredientNo는 레시피 내부 재료 번호이며 서로 다른 번호 체계입니다.
+이 예시의 요청 재고는 순두부 400g / 애호박 200g / 대파 100g / 계란 200g / 팽이버섯 150g입니다. inventoryUsage는 레시피 재료 목록이 아니라 요청 당시 유효 재고 전체의 사용 계획이므로, 이 요리에 없는 애호박 / 대파 / 계란 / 팽이버섯도 allocationStatus=UNUSED로 포함됩니다. 순두부는 레시피에 매칭되고 baseServings=null이므로 1인분으로 가정해 40g × 2 = 80g을 배분합니다. UNRESOLVED의 usedAmount=0은 실제로 필요하지 않다는 뜻이 아닙니다. ingredientId는 냉장고 재고 ID, ingredientNo는 레시피 내부 재료 번호이며 서로 다른 번호 체계입니다.
 
 <details>
 <summary>COMPLETED 응답 JSON 펼치기</summary>
@@ -933,6 +955,8 @@ MATCHED에는 preferenceEvidence로 대표 원문 인용을 함께 제공한다.
         "name": "순두부 사과 소스 오이무침",
         "imageUrl": "http://www.foodsafetykorea.go.kr/uploadimg/cook/10_00032_2.png",
         "sourceUrl": null,
+        "sourceAttribution": null,
+        "cookingNotes": [],
         "baseServings": null,
         "ingredients": [
           {
@@ -1004,51 +1028,51 @@ MATCHED에는 preferenceEvidence로 대표 원문 인용을 함께 제공한다.
           "오이"
         ],
         "excludedIngredientCheck": "PASSED",
-        "reason": "보유 재료 1종 사용, 추가로 확인할 재료 3종입니다. 3일 이내 소비기한 재료 순두부가 원문에 포함됩니다. 원문 조리 3단계이며 분량 상태는 NEEDS_CHECK입니다. 제목에 명시된 미보유 재료: 오이, 사과. 추가로 준비할 식재료: 다진 땅콩, 사과, 오이. 임박 재료 분산 활용: 순두부를 앞선 추천과 추가로 활용하도록 선정했습니다.",
+        "reason": "보유 재료 1종 사용, 추가로 확인할 재료 3종입니다. 3일 이내 소비기한 재료 순두부가 원문에 포함됩니다. 원문 조리 3단계이며 분량 상태는 SHORTAGE입니다. 제목에 명시된 미보유 재료: 오이, 사과. 추가로 준비할 식재료: 다진 땅콩, 사과, 오이. 임박 재료 분산 활용: 순두부를 앞선 추천과 추가로 활용하도록 선정했습니다.",
         "strategy": "USE_EXPIRING",
         "targetServings": 2,
-        "quantityStatus": "NEEDS_CHECK",
+        "quantityStatus": "SHORTAGE",
         "quantityScope": "FOOD_INGREDIENTS",
         "ingredientRequirements": [
           {
             "ingredientNo": 1,
             "name": "오이",
             "amountText": "오이 70g(1/3개)",
-            "requiredAmount": null,
+            "requiredAmount": 140.0,
             "unit": "G",
-            "allocatedAmount": null,
-            "shortageAmount": null,
-            "status": "UNKNOWN_AMOUNT"
+            "allocatedAmount": 0.0,
+            "shortageAmount": 140.0,
+            "status": "SHORTAGE"
           },
           {
             "ingredientNo": 2,
             "name": "다진 땅콩",
             "amountText": "다진 땅콩 10g(1큰술)",
-            "requiredAmount": null,
+            "requiredAmount": 20.0,
             "unit": "G",
-            "allocatedAmount": null,
-            "shortageAmount": null,
-            "status": "UNKNOWN_AMOUNT"
+            "allocatedAmount": 0.0,
+            "shortageAmount": 20.0,
+            "status": "SHORTAGE"
           },
           {
             "ingredientNo": 3,
             "name": "순두부",
             "amountText": "순두부 40g(1/8봉지)",
-            "requiredAmount": null,
+            "requiredAmount": 80.0,
             "unit": "G",
-            "allocatedAmount": null,
-            "shortageAmount": null,
-            "status": "UNKNOWN_AMOUNT"
+            "allocatedAmount": 80.0,
+            "shortageAmount": 0.0,
+            "status": "SUFFICIENT"
           },
           {
             "ingredientNo": 4,
             "name": "사과",
             "amountText": "사과 50g(1/3개)",
-            "requiredAmount": null,
+            "requiredAmount": 100.0,
             "unit": "G",
-            "allocatedAmount": null,
-            "shortageAmount": null,
-            "status": "UNKNOWN_AMOUNT"
+            "allocatedAmount": 0.0,
+            "shortageAmount": 100.0,
+            "status": "SHORTAGE"
           }
         ],
         "inventoryUsage": [
@@ -1057,10 +1081,15 @@ MATCHED에는 preferenceEvidence로 대표 원문 인용을 함께 제공한다.
             "name": "순두부",
             "unit": "G",
             "availableAmount": 400.0,
-            "usedAmount": 0.0,
-            "remainingAmount": 400.0,
-            "allocationStatus": "UNRESOLVED",
-            "allocations": []
+            "usedAmount": 80.0,
+            "remainingAmount": 320.0,
+            "allocationStatus": "CALCULATED",
+            "allocations": [
+              {
+                "ingredientNo": 3,
+                "usedAmount": 80.0
+              }
+            ]
           },
           {
             "ingredientId": 2,
@@ -1114,7 +1143,7 @@ MATCHED에는 preferenceEvidence로 대표 원문 인용을 함께 제공한다.
         ],
         "feasibility": "NEEDS_SHOPPING",
         "confirmationReasons": [
-          "원문 인분이 없어 요청 인분의 필요량을 확정할 수 없습니다."
+          "원문 기준 인분이 없어 1인분으로 가정해 요청 인분의 필요량을 계산했습니다."
         ],
         "usesExpiringMainIngredients": [
           "순두부"
@@ -1135,7 +1164,7 @@ MATCHED에는 preferenceEvidence로 대표 원문 인용을 함께 제공한다.
       "UNREVIEWED_MISSING_INGREDIENTS_NEED_CHECK",
       "AI_INPUT_WINDOW_REDUCED",
       "SOURCE_SERVINGS_UNAVAILABLE",
-      "SOURCE_QUANTITIES_UNRESOLVED",
+      "SOURCE_SERVINGS_ASSUMED_ONE",
       "PARTIAL_STRATEGY_COVERAGE"
     ],
     "trace": {
@@ -1215,7 +1244,7 @@ QUEUED/PROCESSING 상태에서는 result/error/completedAt이 null입니다. FAI
 | `generatedAt` | string | `필수` |
 | `recommendationEngine` | string | `"RULE_FALLBACK"` |
 | `warnings` | array[string] | `[]` |
-| `trace` | RecommendationTrace | `{"policyVersion": "recipe-rerank-v18", "model": null, "promptVersion": null, "aiCalls": 0, "preferenceDecisionCacheHits": 0, "searchCount": 0, "candidateCount": 0, "externalSearchCount": 0, "webSearchCount": 0, "webDiscoveredCount": 0, "webExtractionCalls": 0, "webSearchCacheHits": 0, "webExtractionCacheHits": 0, "webParseFailureCounts": {}, "aiCandidateCount": 0, "aiInputBytes": 0, "timingsMs": {}}` |
+| `trace` | RecommendationTrace | `{"policyVersion": "recipe-rerank-v20", "model": null, "promptVersion": null, "aiCalls": 0, "preferenceDecisionCacheHits": 0, "searchCount": 0, "candidateCount": 0, "externalSearchCount": 0, "webSearchCount": 0, "webDiscoveredCount": 0, "webExtractionCalls": 0, "webSearchCacheHits": 0, "webExtractionCacheHits": 0, "webParseFailureCounts": {}, "aiCandidateCount": 0, "aiInputBytes": 0, "timingsMs": {}}` |
 | `preferenceTags` | array[string] | `[]` |
 | `context` | object | `{}` |
 
@@ -1229,6 +1258,8 @@ QUEUED/PROCESSING 상태에서는 result/error/completedAt이 null입니다. FAI
 | `name` | string | `필수` |
 | `imageUrl` | string / null | `null` |
 | `sourceUrl` | string / null | `null` |
+| `sourceAttribution` | string / null | `null` |
+| `cookingNotes` | array[string] | `[]` |
 | `baseServings` | number / null | `null` |
 | `ingredients` | array[Ingredient] | `필수` |
 | `steps` | array[Step] | `필수` |
@@ -1250,6 +1281,7 @@ QUEUED/PROCESSING 상태에서는 result/error/completedAt이 null입니다. FAI
 | `feasibility` | string | `"NEEDS_CHECK"` |
 | `confirmationReasons` | array[string] | `[]` |
 | `usesExpiringMainIngredients` | array[string] | `[]` |
+| `tasteProfile` | TasteProfile / null | 기본 null, 원천별 AI 추정 맛 특성 / 근거 / 한계 |
 | `preferenceMatch` | string | `"NOT_REQUESTED"` |
 | `preferenceEvidence` | string / null | `null` |
 | `preferenceAssessments` | array[PreferenceAssessment] | `[]` |
@@ -1259,7 +1291,8 @@ QUEUED/PROCESSING 상태에서는 result/error/completedAt이 null입니다. FAI
 
 | 필드 | JSON 형식 | 필수/기본값 |
 | --- | --- | --- |
-| `policyVersion` | string | `"recipe-rerank-v18"` |
+| `policyVersion` | string | `"recipe-rerank-v20"` |
+| `tasteProfileCount` | integer | 기본 0, 일반 유효 후보 중 저장 맛 평가가 연결된 수 |
 | `recommendationCacheHit` | boolean | 기본 false, 추천 스냅샷 재사용 / 동시 계산 공유 여부 |
 | `candidateCoverage` | object | 기본 {}, 임박 주재료 키별 eligible / shortlisted / evaluated / recommended 정수 집계 |
 | `model` | string / null | `null` |
@@ -1279,7 +1312,7 @@ QUEUED/PROCESSING 상태에서는 result/error/completedAt이 null입니다. FAI
 | `aiInputBytes` | integer | `0` |
 | `timingsMs` | object | `{}` |
 
-preferenceAssessments 항목은 tag/status/evidence이며 상태는 MATCHED/NOT_MATCHED/UNKNOWN입니다. inventoryUsage의 숫자 0은 UNRESOLVED이면 필요량 0을 뜻하지 않습니다. recipe-rerank-v18와 recipe-grounded-v8는 서로 다른 정책/프롬프트 식별자입니다.
+preferenceAssessments 항목은 tag/status/evidence이며 상태는 MATCHED/NOT_MATCHED/UNKNOWN입니다. inventoryUsage의 숫자 0은 UNRESOLVED이면 필요량 0을 뜻하지 않습니다. recipe-rerank-v20와 recipe-grounded-v10는 서로 다른 정책/프롬프트 식별자입니다.
 
 ### 완료 콜백
 
@@ -1318,7 +1351,7 @@ DB 사용 환경은 022_recipe_recommendation_results.sql 적용이 필요하다
 
 요청 멱등 해시에 userId를 포함하므로 동일 requestId를 다른 userId로 다시 보내면 409 IDEMPOTENCY_CONFLICT입니다. requestId는 기존처럼 전체 작업 범위에서 유일해야 합니다. 새 사용자 / 새 추천은 새 requestId를 사용합니다. 추천 결과 캐시는 userId와 refrigeratorId 모두로 격리하고 같은 냉장고를 공유하는 다른 사용자의 응답 스냅샷은 재사용하지 않습니다. 공개 원천에 대한 취향 판정 캐시는 같은 원문 / 태그의 검증 결과만 재사용하며 사용자 이력이 아닙니다.
 
-두 ID는 작업의 기존 JSONB snapshot에 저장됩니다. 기존 022 테이블이 있으면 이번 변경을 위한 새 SQL은 없습니다. userId는 재고 fingerprint 계산에 포함하지 않으며 기존 재고 SHA-256 알고리즘을 유지합니다. 모델 / 외부 검색에는 userId를 보내지 않습니다. 개인 선호나 선택 이력을 AI DB에서 자동 조회 / 학습하는 기능을 추가한 것은 아니며 취향과 recentRecipeIds는 계속 백엔드가 요청에 전달합니다. 영수증 / 실물 분석 및 냉장고 단위 개인 보정 계약은 바꾸지 않습니다.
+두 ID는 작업의 기존 JSONB snapshot에 저장됩니다. 기존 022 테이블이 있으면 userId 추가 자체에는 새 SQL이 없습니다. 원천 맛 평가 기능은 별도로 023 SQL이 필요합니다. userId는 재고 fingerprint 계산에 포함하지 않으며 기존 재고 SHA-256 알고리즘을 유지합니다. 모델 / 외부 검색에는 userId를 보내지 않습니다. 개인 선호나 선택 이력을 AI DB에서 자동 조회 / 학습하는 기능을 추가한 것은 아니며 취향과 recentRecipeIds는 계속 백엔드가 요청에 전달합니다. 영수증 / 실물 분석 및 냉장고 단위 개인 보정 계약은 바꾸지 않습니다.
 
 ## 8. 레시피 동기화 API
 
@@ -1577,7 +1610,7 @@ S3 원본 이미지의 보관기간과 삭제 주체는 개인정보 정책에�
 
 입력/스키마/모델 출력 오류는 해당 요청에만 격리한다. 원격 연결 장애/과부하가 연속 3회 발생하면 RANK를 30초 제한하고 복구 시험 하나만 허용한다. 빠른 일시 장애만 원래 시간 예산 안에서 최대 1회 재시도하며 429/시간초과는 즉시 재전송하지 않는다.
 
-태그별 검증 판정은 레시피 원문/revision/태그 집합/모델명/프롬프트/정책 키로 메모리에 최대 512개/10분 재사용한다. 실패/UNKNOWN/거부된 근거는 저장하지 않는다. 재고 소모량/임박 활용/최종 순위는 현재 재고로 다시 계산한다. trace.preferenceDecisionCacheHits와 PREFERENCE_DECISION_CACHE_USED로 재사용을 표시하며 모두 적중하면 recommendationEngine=AI, aiCalls=0일 수 있다. AI_CIRCUIT_OPEN과 AI_TRANSIENT_RETRY는 호출 제한/실제 재시도를 구분한다. GET과 레시피 콜백은 동일 스키마다. 프로세스 재시작/replica 간 공유는 보장하지 않으며 SQL 변경은 없다.
+태그별 검증 판정은 레시피 원문/revision/태그 집합/모델명/프롬프트/정책 키로 메모리에 최대 512개/10분 재사용한다. 실패/UNKNOWN/거부된 근거는 저장하지 않는다. 재고 소모량/임박 활용/최종 순위는 현재 재고로 다시 계산한다. trace.preferenceDecisionCacheHits와 PREFERENCE_DECISION_CACHE_USED로 재사용을 표시하며 모두 적중하면 recommendationEngine=AI, aiCalls=0일 수 있다. AI_CIRCUIT_OPEN과 AI_TRANSIENT_RETRY는 호출 제한/실제 재시도를 구분한다. GET과 레시피 콜백은 동일 스키마다. 프로세스 재시작/replica 간 공유는 보장하지 않으며 기존 작업 테이블은 유지하며 원천 맛 평가 저장소에는 별도로 023 SQL이 필요하다.
 
 ### v16 조리법/원천 분량/구매 부담 검증
 
@@ -1591,13 +1624,13 @@ S3 원본 이미지의 보관기간과 삭제 주체는 개인정보 정책에�
 
 ### 임박 활용 / 취향 / 구매 부담
 
-취향이 있으면 MATCHED → UNKNOWN → NOT_MATCHED 순으로 비교하고 같은 상태에서 임박 활용을 우선합니다. 취향 일치 + 임박 활용이 최우선이며 취향 일치 비임박 후보도 취향 불일치 임박 후보보다 앞섭니다. 서로 다른 원문 근거 수, 새로운 임박 주재료 / 전체 임박 재료 활용, 부족 식재료 5종 이내와 분량 확인 상태를 뒤이어 비교합니다. 최종 순위는 FastAPI의 단일 선정 단계에서 결정하고 Gemma는 취향 원문 근거를 평가합니다.
+취향이 있으면 검증된 MATCHED만 recommendations에 포함합니다. UNKNOWN은 최대 3개의 confirmationCandidates에서 취향 미확인 사유와 함께 별도 반환하고 NOT_MATCHED는 두 배열에서 제외합니다. 일치 수가 적으면 10개를 채우지 않으며 0개도 정상 결과입니다. 취향이 없으면 기존 임박 활용 추천을 유지합니다. 같은 상태에서 임박 활용을 우선합니다. 취향 일치 + 임박 활용이 최우선이며 취향 일치 비임박 후보도 취향 불일치 임박 후보보다 앞섭니다. 서로 다른 원문 근거 수, 새로운 임박 주재료 / 전체 임박 재료 활용, 부족 식재료 5종 이내와 분량 확인 상태를 뒤이어 비교합니다. 최종 순위는 FastAPI의 단일 선정 단계에서 결정하고 Gemma는 취향 원문 근거를 평가합니다.
 
-추가 구매 목표는 레시피 1개당 20,000원이지만 현재 가격 / 포장 데이터가 없어 충족 여부는 미확인입니다. 부족 식재료 5종 이내는 임시 부담 지표입니다. trace 진단 필드가 추가되며 SQL 변경 없이 FastAPI와 Worker recipe-grounded-v8을 함께 배포합니다.
+추가 구매 목표는 레시피 1개당 20,000원이지만 현재 가격 / 포장 데이터가 없어 충족 여부는 미확인입니다. 부족 식재료 5종 이내는 임시 부담 지표입니다. trace 진단 필드가 추가되며 기존 요청 / 작업 테이블을 바꾸지 않고 FastAPI와 Worker recipe-grounded-v10을 함께 배포합니다.
 
 ## 레시피 추천 처리 경계와 확정 정책
 
-취향이 있으면 MATCHED → UNKNOWN → NOT_MATCHED 순으로 비교하고 같은 상태에서 임박 활용을 우선합니다. 취향 일치 + 임박 활용이 최우선이며 취향 일치 비임박 후보도 취향 불일치 임박 후보보다 앞섭니다. 서로 다른 원문 근거 수, 새로운 임박 주재료 / 전체 임박 재료 활용, 부족 식재료 5종 이내와 분량 확인 상태를 뒤이어 비교합니다. 최종 순위는 FastAPI의 단일 선정 단계에서 결정하고 Gemma는 취향 원문 근거를 평가합니다.
+취향이 있으면 검증된 MATCHED만 recommendations에 포함합니다. UNKNOWN은 최대 3개의 confirmationCandidates에서 취향 미확인 사유와 함께 별도 반환하고 NOT_MATCHED는 두 배열에서 제외합니다. 일치 수가 적으면 10개를 채우지 않으며 0개도 정상 결과입니다. 취향이 없으면 기존 임박 활용 추천을 유지합니다. 같은 상태에서 임박 활용을 우선합니다. 취향 일치 + 임박 활용이 최우선이며 취향 일치 비임박 후보도 취향 불일치 임박 후보보다 앞섭니다. 서로 다른 원문 근거 수, 새로운 임박 주재료 / 전체 임박 재료 활용, 부족 식재료 5종 이내와 분량 확인 상태를 뒤이어 비교합니다. 최종 순위는 FastAPI의 단일 선정 단계에서 결정하고 Gemma는 취향 원문 근거를 평가합니다.
 
 원천 자체가 없는 임박 주재료는 먼저 보충할 수 있습니다. 취향 부족 보충은 해당 재료의 적합 DB 후보를 모두 정상 평가했는데도 MATCHED가 없을 때 실행합니다. 평가 창 밖 UNKNOWN을 후보 부재로 단정하지 않습니다. 후보가 적은 임박 재료의 대표성을 먼저 확보하고 잔여 슬롯으로 작은 후보군의 평가를 완성합니다.
 
@@ -1607,4 +1640,42 @@ S3 원본 이미지의 보관기간과 삭제 주체는 개인정보 정책에�
 
 trace.recommendationCacheHit는 완료 추천 재사용 또는 동시 계산 공유입니다. 재사용 요청은 aiCalls / 검색 수 / 입력 크기 등의 작업 카운터가 0이며 timingsMs는 현재 요청의 recommendationMs입니다. recommendationId / generatedAt / 후보 진단은 원본 스냅샷입니다. RECOMMENDATION_SNAPSHOT_REUSED 경고로 구분합니다. trace.candidateCoverage는 임박 주재료별 eligible / shortlisted / evaluated / recommended 수이며 정확도나 전체 DB의 취향 적합 후보 수가 아닙니다.
 
-부족 식재료가 있으면 SHOPPING_COST_UNVERIFIED와 2만원 충족 미확인 사유를 표시합니다. 5종은 비용 환산값이 아니며 실제 가격을 생성하지 않습니다. source_processing은 원문 지문별 성공 / 실패 유예와 동시 추출 공유, replenishment는 공급 예산과 저장 승인, result_cache는 추천 스냅샷, selection은 최종 선정을 담당합니다. 독립 수집 작업 / 영속 취향 프로필은 포함하지 않습니다. 새 SQL 없이 FastAPI와 Worker recipe-grounded-v8을 함께 배포합니다.
+부족 식재료가 있으면 SHOPPING_COST_UNVERIFIED와 2만원 충족 미확인 사유를 표시합니다. 5종은 비용 환산값이 아니며 실제 가격을 생성하지 않습니다. source_processing은 원문 지문별 성공 / 실패 유예와 동시 추출 공유, replenishment는 공급 예산과 저장 승인, result_cache는 추천 스냅샷, selection은 최종 선정을 담당합니다. 독립 수집 작업 / 영속 취향 프로필은 포함하지 않습니다. 원천 맛 평가의 023 SQL을 먼저 적용하고 FastAPI와 Worker recipe-grounded-v10을 함께 배포합니다.
+
+## 원천별 맛 특성 평가
+
+레시피 원문 전체를 기존 Gemma의 PROFILE 단계로 사전 평가하고 `recipe_ai.taste_profiles`에 저장합니다. SPICY / SWEET / SALTY / MILD / PEPPERY를 각각 SUPPORTED / NOT_SUPPORTED / UNKNOWN으로 평가합니다. 칼칼함은 일반 매운맛과 분리하며 국물요리로만 제한하지 않습니다. SUPPORTED는 AI 추정과 원문 근거 검증 통과이며 실제 맛 / 맛 강도 / 관능평가 정답을 확정한 값이 아닙니다.
+
+원문 번호와 인용의 조합을 출력 스키마로 제한하고, 공백 차이 외의 다른 내용 / 번호는 거부합니다. 단일 재료명만으로 맛을 확정하지 않으며 조리 구절과 분량 근거를 검증합니다. 튀김 / 강한 양념의 담백함 주장과 근거 부족은 UNKNOWN으로 보류합니다. 원문 한 배치의 분량이 모두 있으면 기준 인분 미상이어도 정성 평가가 가능하지만 인분 / 사용량 환산은 하지 않습니다.
+
+추천 시 전체 검색 후보의 현재 원문 / 모델명 / 프롬프트 / 평가 버전과 일치하는 저장 평가를 조회합니다. 저장 평가는 AI 입력 창 밖 후보에도 적용하고, 준비되지 않은 원천 / 별도 요구는 기존 제한된 요청별 평가와 규칙 결과로 처리합니다. 모든 원천이 사전 평가된 상태라는 뜻은 아닙니다. 저장된 UNKNOWN을 단일 재료명 주장으로 덮지 않습니다.
+
+추천 항목의 `tasteProfile`은 기본 null이며 dimensions 배열로 평가와 evidence(field / referenceNo / quote), cookingEvidence(STEP 원문 번호 / 인용), limitations를 제공합니다. 기존 preferenceAssessments는 요청 태그별 상태를 유지합니다. trace.tasteProfileCount는 일반 유효 후보 중 평가가 연결된 수이며 모델 호출 수가 아닙니다. TASTE_PROFILE_USED와 구분하고, 프로필만 재사용하면 recommendationEngine=AI / aiCalls=0일 수 있습니다. 사진 분석 / 개인 피드백 / 레시피 원천 동기화 API는 변경하지 않습니다.
+
+FastAPI / Worker를 함께 배포하고 먼저 DB 소유자 권한으로 023_recipe_taste_profiles.sql을 적용해야 합니다. dev receipt_ai 역할은 CREATE 권한이 없어 현재 직접 적용은 거부됐습니다. SQL에 해당 역할의 새 테이블 / 시퀀스 최소 권한을 포함했으며 다른 환경 역할은 운영자가 확인합니다. 조회 오류 / 2초 초과 시 TASTE_PROFILE_STORE_UNAVAILABLE로 기존 추천을 유지합니다.
+
+사전 평가는 배포 환경에서 `python -m app.recipes.profile_backfill --limit 20 --after-id 0`으로 명시한 ACTIVE 승인 원천만 순차 처리합니다. 동일 버전을 재사용하고 처리 중 바뀐 원천 / 미등록 웹 원천은 저장하지 않습니다. 기존 GPU 자원을 공유하므로 작은 묶음으로 비혼잡 시간에 실행합니다. 별도 자동 수집 데몬이나 모든 원천의 평가 완료를 뜻하지 않습니다.
+
+실제 RunPod 원문 시험과 별개로 사람 검토 정답셋은 아직 필요합니다. taste_evaluation 도구는 맛별 precision / recall / coverage / abstained를 구분하며 미확정을 정답으로 계산하지 않습니다. 원문 검토 라벨과 실제 관능평가를 구분합니다.
+
+### TasteProfile 응답 필드
+
+| 필드 | 형식 | 의미 |
+| --- | --- | --- |
+| dimensions | array, 5개 | SPICY / SWEET / SALTY / MILD / PEPPERY 각각 한 번 |
+| dimensions[].kind | string | 평가한 맛 종류 |
+| dimensions[].status | SUPPORTED / NOT_SUPPORTED / UNKNOWN | 원문 기반 추정 지원 / 미지원 / 판단 보류 |
+| dimensions[].evidence | array | field(TITLE / INGREDIENT / STEP), referenceNo, quote |
+| dimensions[].cookingEvidence | object / null | 검토한 조리 단계의 STEP / referenceNo / quote. 새 PROFILE 평가는 필수지만 기존 이력은 null 가능 |
+| dimensions[].limitations | string array | 추정의 한계 또는 서버 검증 코드. 사용자 취향이나 실제 관능평가 정답이 아님 |
+
+UNKNOWN의 조리 인용은 검토한 원문일 뿐 해당 맛이 확인되었다는 의미가 아닙니다. 추천 항목의 tasteProfile 자체도 미평가이면 null입니다.
+
+
+### 추천 적합성 / 임박 소모량 정책 v20
+
+`limit`는 최대 개수이며 최소 보장 수가 아닙니다. 취향 일치가 1개면 정식 추천은 1개입니다. `PREFERENCE_MATCH_COUNT_BELOW_LIMIT` / `PREFERENCE_UNVERIFIED_CANDIDATES_SEPARATED` 경고로 적은 수 / 별도 확인 후보를 설명합니다. 기존 요청과 응답 스키마는 유지합니다. 취향 미확인을 불일치로 바꾸지 않습니다.
+
+임박 포함은 실제 소진과 다릅니다. 같은 취향 / 소비기한 조건에서 제목에 명시된 임박 주재료와 일반 MAIN / 부재료를 구분합니다. 확정 배분 가능한 경우 임박 재고 ID의 같은 재료 / 단위별 소모 비율을 평균해 비교하고 reason에 근거를 설명합니다. 여유 재고와 다른 단위의 절대량은 합산하지 않습니다. 기준 인분 / 단위가 없으면 소모량을 만들지 않으며 UNRESOLVED와 확인 사유를 유지합니다. 여러 추천은 각각 독립 가상 배분입니다. 실제 재고 차감은 없습니다.
+
+이번 v20에는 새 SQL이나 Worker 변경이 필요하지 않습니다. 기존 원천 맛 평가용 023 SQL은 여전히 별도 적용 대상입니다.
