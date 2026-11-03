@@ -882,7 +882,7 @@ MATCHED에는 preferenceEvidence로 대표 원문 인용을 함께 제공한다.
 ]
 ```
 
-이것은 실제 추천 요리/원문 분량을 제시한 예시가 아니라 ID별 배분 형식 예시다. 원문 분량이 있어야만 계산한다. CALCULATED는 해당 배분량 계산 가능, UNRESOLVED는 분량/단위 미확정, UNUSED는 계산된 사용량이 없다는 뜻이다. UNRESOLVED의 usedAmount=0을 실제로 필요 없다는 뜻으로 해석하지 않는다. 단위 환산이 불가능하면 임의로 개수/G를 바꾸지 않는다.
+이것은 실제 추천 요리/원문 분량을 제시한 예시가 아니라 ID별 배분 형식 예시다. 원문 분량이 있어야만 계산한다. CALCULATED는 해당 배분량 계산 가능, UNRESOLVED는 분량/단위 미확정, UNUSED는 계산된 사용량이 없다는 뜻이다. UNRESOLVED의 usedAmount=0을 실제로 필요 없다는 뜻으로 해석하지 않는다. 재고와 이름이 같지만 양을 계산하지 못한 재료도 allocations에 ingredientNo와 usedAmount=0으로 연결하므로, 백엔드는 이 연결로 보유 여부를 판단하고 차감량은 CALCULATED만 사용한다. 단위 환산이 불가능하면 임의로 개수/G를 바꾸지 않는다.
 
 사용자는 하나의 레시피를 선택한다. 10개의 사용량을 합산해 차감하면 안 된다. 백엔드는 선택 시 재고 fingerprint와 최신 수량을 확인하고 원자적으로 차감한다. AI 서버는 가상 배분만 반환한다.
 
@@ -921,6 +921,10 @@ requiredAmount = amountValue × targetServings ÷ (baseServings 또는 1)
 ### 한식 정밀레시피 표시 필드
 
 `sourceAttribution`(string / null)은 출처와 공공누리 표시, `cookingNotes`(string 배열, 기본 `[]`)는 인덕션 불 세기 용어 같은 공통 안내다. 두 값은 `steps`에서 분리되어 전달되므로 백엔드는 조리 단계와 별도로 저장하고 표시한다. 다른 원천은 `null`과 `[]`일 수 있다.
+
+### 레시피 보충 지연 처리
+
+추천 후보가 이미 있으면 보충을 기다리지 않고 응답한다. `warnings`의 `RECIPE_SUPPLY_DEFERRED`는 보충이 백그라운드에서 진행 중이며 다음 요청부터 반영된다는 뜻이고, 이번 응답의 웹 관련 trace 값에는 포함되지 않는다.
 
 ### 결과 조회 JSON 예시
 
