@@ -244,7 +244,7 @@ flowchart LR
 ## 6. 근거와 갱신 기준
 
 - IaC 기준: CLOUD 커밋 `638e11f`의 [`infra/v2/`](https://github.com/100-hours-a-week/KTB4-5th-CLOUD/tree/638e11f/infra/v2) (`{dev,stage,prod}.yaml`, `ecs/<env>/*.json`). 이 커밋 뒤 2026-11-08까지 prod 앱 구성을 바꾼 IaC 변경은 없다. dev·stage IaC는 v3 전환 뒤 지웠다(#284).
-- 자원 이름·서브넷 배치는 2026-11-02 읽기 전용 조회 결과([구축 조회 스냅샷](https://github.com/100-hours-a-week/KTB4-5th-CLOUD/blob/main/docs/design/assets/v2-architecture-2026-11-02/services.json))와 IaC를 대조했다.
+- 자원 이름·서브넷 배치는 2026-11-02 읽기 전용 조회 결과([구축 조회 스냅샷](https://github.com/100-hours-a-week/KTB4-5th-CLOUD/blob/main/docs/implementation/assets/v2-architecture-2026-11-02/services.json))와 IaC를 대조했다.
 - 태스크의 환경변수 값·비밀번호·쿠키는 수집하지 않았다.
 - 서비스 간 연결선은 IaC·태스크 구성과 배치를 대조한 경로다. 실제 SQL·AI 요청·네트워크 도달성 시험을 새로 실행하지는 않았다.
 - v2는 종료돼 이 문서를 더 갱신하지 않는다. prod 스택의 네트워크(VPC `10.20.0.0/16`, 서브넷 4개, NAT, S3 엔드포인트)는 v3 EKS가 그대로 쓰도록 남겼다(#321).
